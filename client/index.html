@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>MINI BLITZ — 2D Jetpack Combat Arena</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@600;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Syne:wght@700;800&display=swap" rel="stylesheet" />
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game-canvas"></canvas>
+
+      <!-- ==========================================
+           TACTICAL MODERN LOBBY OVER LIVE OUTPOST
+      =========================================== -->
+      <div id="lobby-overlay" class="lobby-shell">
+        <header class="top-nav">
+          <div class="nav-left">
+            <div class="brand-mark">
+              <span class="brand-ico">🪖</span>
+              <span class="brand-text">MINI <b>BLITZ</b></span>
+            </div>
+            <nav class="nav-tabs">
+              <button class="nav-tab active" data-tab="play">PLAY</button>
+              <button class="nav-tab" data-tab="avatar">SOLDIER</button>
+              <button class="nav-tab" data-tab="maps">MAPS</button>
+              <button class="nav-tab" data-tab="ranks">RANKS</button>
+            </nav>
+          </div>
+
+          <div class="nav-right">
+            <button id="btn-open-sponsor" class="sponsor-pill">★ SPONSOR ME</button>
+            <div class="wallet-pill"><span>🪙</span><span id="ui-coins">400</span></div>
+            <button id="btn-open-auth" class="profile-pill">
+              <span class="lvl-badge" id="ui-lvl">L1</span>
+              <span id="ui-username">GUEST</span>
+              <span class="auth-tag" id="ui-auth-tag">SIGN IN</span>
+            </button>
+          </div>
+        </header>
+
+        <!-- Left Sleek Frosted Drawer -->
+        <aside class="lobby-drawer">
+          <!-- TAB: PLAY -->
+          <div id="tab-play" class="tab-pane">
+            <div class="kicker">
+              <span class="live-dot"></span>
+              <span id="mp-status">CONNECTING...</span>
+            </div>
+
+            <h1 class="hero-title">FLY. SHOOT.<br /><span>RULE THE OUTPOST.</span></h1>
+            <p class="hero-copy">
+              Classic jetpack gunfights remastered — 7 weapons (AWP Sniper, RPG, Shotgun, Uzi, Flamer), bouncing frag grenades &amp; instant friend rooms.
+            </p>
+
+            <div class="map-chip">
+              <span id="chip-map-icon" class="chip-ico">🏔️</span>
+              <div>
+                <div class="chip-lbl">COMBAT ZONE</div>
+                <div class="chip-val" id="chip-map-name">OUTPOST ALPHA</div>
+              </div>
+              <button id="btn-quick-map" class="ghost-btn">MAPS</button>
+            </div>
+
+            <button id="btn-play-solo" class="cta-primary">
+              <span>DEPLOY TO BATTLE</span>
+              <span>→</span>
+            </button>
+
+            <div class="divider">SQUAD MULTIPLAYER</div>
+
+            <div class="mp-grid">
+              <button id="btn-create-room" class="btn-glass">CREATE SQUAD ROOM</button>
+              <div class="join-row">
+                <input id="room-code-input" class="code-input" type="text" maxlength="4" placeholder="CODE" />
+                <button id="btn-join-room" class="btn-gold">JOIN</button>
+              </div>
+            </div>
+
+            <div class="key-grid">
+              <div><kbd>A D</kbd> Move</div>
+              <div><kbd>W / SPACE</kbd> Jetpack</div>
+              <div><kbd>MOUSE + L-CLK</kbd> Aim &amp; Shoot</div>
+              <div><kbd>R-CLK / G</kbd> Frag Grenade</div>
+              <div><kbd>Q / SCROLL</kbd> Swap Gun</div>
+              <div><kbd>E</kbd> Grab Gun · <kbd>R</kbd> Reload</div>
+            </div>
+          </div>
+
+          <!-- TAB: SOLDIER AVATAR LOCKER -->
+          <div id="tab-avatar" class="tab-pane hidden">
+            <div class="kicker">COMMANDO LOCKER</div>
+            <h2 class="pane-title">CUSTOMIZE SOLDIER</h2>
+
+            <div class="sec-lbl">CAMO &amp; ARMOR SUIT</div>
+            <div id="suit-swatches" class="swatch-row"></div>
+
+            <div class="sec-lbl">HEADGEAR &amp; MASKS</div>
+            <div id="hat-grid" class="cosmetic-grid"></div>
+
+            <div class="sec-lbl">JETPACK THRUSTER</div>
+            <div id="jetpack-grid" class="cosmetic-grid"></div>
+
+            <div id="shop-feedback" class="shop-fb"></div>
+          </div>
+
+          <!-- TAB: MAPS -->
+          <div id="tab-maps" class="tab-pane hidden">
+            <div class="kicker">5 BATTLEGROUNDS</div>
+            <h2 class="pane-title">SELECT MAP</h2>
+            <div id="map-list" class="stack-list"></div>
+          </div>
+
+          <!-- TAB: GLOBAL RANKS -->
+          <div id="tab-ranks" class="tab-pane hidden">
+            <div class="kicker">GLOBAL LEADERBOARD</div>
+            <h2 class="pane-title">TOP COMMANDOS</h2>
+            <div id="global-leaderboard" class="stack-list"></div>
+          </div>
+        </aside>
+
+        <!-- Bottom-Right Live Outpost Sponsor Chip -->
+        <div class="lobby-bottom-right">
+          <button id="btn-sponsor-live" class="holo-sponsor-chip">
+            <span class="holo-tag">IN-MAP BILLBOARD</span>
+            <span id="ui-sponsor-name">SPONSOR THIS OUTPOST</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- AUTH MODAL -->
+      <div id="auth-modal" class="modal-backdrop hidden">
+        <div class="modal-card">
+          <button class="modal-close" data-close="auth-modal">✕</button>
+          <div id="auth-guest-view">
+            <div class="kicker">SOLDIER ACCOUNT</div>
+            <h3 class="modal-title">SAVE GEAR &amp; STATS</h3>
+            <p class="modal-sub">Create a free account to persist Coins, XP, unlocked hats/jetpacks, and global ranks in SQLite.</p>
+            <div class="auth-switch">
+              <button id="tab-login-mode" class="auth-switch-btn active">SIGN IN</button>
+              <button id="tab-register-mode" class="auth-switch-btn">CREATE ACCOUNT</button>
+            </div>
+            <form id="auth-form" class="modal-form">
+              <label>CALLSIGN
+                <input id="auth-username" type="text" maxlength="14" required placeholder="e.g. CAPTAIN_X" />
+              </label>
+              <label>PASSWORD
+                <input id="auth-password" type="password" minlength="4" required placeholder="Min 4 characters" />
+              </label>
+              <div id="auth-error" class="form-err hidden"></div>
+              <button type="submit" id="auth-submit-btn" class="cta-primary full">SIGN IN</button>
+            </form>
+          </div>
+          <div id="auth-signed-view" class="hidden">
+            <div class="kicker">VERIFIED COMMANDO</div>
+            <h3 class="modal-title" id="prof-name">SOLDIER</h3>
+            <div class="prof-grid">
+              <div class="p-stat"><span id="prof-level">1</span><small>LEVEL</small></div>
+              <div class="p-stat"><span id="prof-coins">400</span><small>COINS</small></div>
+              <div class="p-stat"><span id="prof-wins">0</span><small>WINS</small></div>
+              <div class="p-stat"><span id="prof-kills">0</span><small>TOTAL KILLS</small></div>
+            </div>
+            <button id="btn-logout" class="btn-glass full">SIGN OUT</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ★ SPONSOR ME STUDIO MODAL -->
+      <div id="sponsor-modal" class="modal-backdrop hidden">
+        <div class="modal-card">
+          <button class="modal-close" data-close="sponsor-modal">✕</button>
+          <div class="kicker gold">★ IN-MAP BRAND PLACEMENT</div>
+          <h3 class="modal-title">SPONSOR THIS OUTPOST</h3>
+          <p class="modal-sub">
+            Your brand appears live on the illuminated <b>Outpost Billboards</b> across all combat maps for every player in real time:
+          </p>
+          <form id="sponsor-form" class="modal-form">
+            <label>BRAND NAME
+              <input id="sp-brand" type="text" maxlength="24" required placeholder="e.g. NITRO FUEL" />
+            </label>
+            <label>BILLBOARD TAGLINE
+              <input id="sp-tagline" type="text" maxlength="44" required placeholder="e.g. POWER YOUR SQUAD" />
+            </label>
+            <div class="sp-row">
+              <label>ACCENT COLOR
+                <input id="sp-color" type="color" value="#f59e0b" />
+              </label>
+              <label>WEBSITE URL
+                <input id="sp-url" type="url" placeholder="https://yourbrand.com" />
+              </label>
+            </div>
+            <div id="sponsor-msg" class="form-ok hidden"></div>
+            <button type="submit" class="cta-primary full">PUBLISH TO LIVE OUTPOST ★</button>
+          </form>
+        </div>
+      </div>
+
+      <!-- ==========================================
+           IN-GAME CRISP BATTLE HUD
+      =========================================== -->
+      <div id="hud-overlay" class="hud hidden">
+        <div class="hud-top">
+          <div id="hud-room-pill" class="hud-room-pill hidden">
+            ROOM <strong id="hud-room-code">----</strong>
+            <button id="btn-copy-code" class="tiny-copy">COPY</button>
+          </div>
+          <div class="hud-timer-pill">
+            <span class="t-lbl">TIME</span>
+            <span id="hud-timer" class="t-val">3:00</span>
+          </div>
+          <div id="hud-map-pill" class="hud-map-pill">🏔️ OUTPOST ALPHA · 💨 AIR-VENTS</div>
+        </div>
+
+        <div class="hud-top-right">
+          <div id="hud-perf" class="perf-pill">60 FPS · 1 ms</div>
+          <button id="btn-sound-toggle" class="hud-icon-btn" title="Audio">🔊</button>
+          <button id="btn-leave-match" class="hud-icon-btn" title="Leave Match">✕</button>
+        </div>
+
+        <div id="hud-leaderboard" class="hud-leaderboard"></div>
+        <div id="hud-killfeed" class="hud-killfeed"></div>
+        <div id="hud-banner" class="hud-banner hidden"></div>
+
+        <div id="respawn-overlay" class="respawn-overlay hidden">
+          <div class="respawn-box">
+            <div class="respawn-ko">KILLED IN ACTION</div>
+            <div id="respawn-sub" class="respawn-sub">Eliminated</div>
+            <div class="respawn-count">Redeploying in <span id="respawn-sec">3</span>...</div>
+          </div>
+        </div>
+
+        <!-- Zero-Overlap Flex Bottom Dock -->
+        <div class="hud-bottom-dock">
+          <div class="hud-vitals">
+            <div class="vital-card">
+              <div class="v-top"><span class="v-lbl">♥ HEALTH</span><span id="hud-hp-val" class="v-val">100</span></div>
+              <div class="bar-track"><div id="hud-hp-fill" class="bar-fill green"></div></div>
+            </div>
+            <div class="vital-card">
+              <div class="v-top"><span class="v-lbl">🚀 JETPACK</span><span class="v-hint">[W / SPACE]</span></div>
+              <div class="bar-track"><div id="hud-jet-fill" class="bar-fill cyan"></div></div>
+            </div>
+          </div>
+
+          <div class="weapon-dock">
+            <div class="w-top">
+              <span id="hud-weapon-name" class="w-name">M4A1 CARBINE</span>
+              <span id="hud-grenade-count" class="w-frag">💣 ×3</span>
+            </div>
+            <div class="w-bot">
+              <span id="hud-ammo-val" class="w-ammo">28 / 28</span>
+              <span id="hud-alt-weapon" class="w-alt">[Q] M9</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- POST-MATCH PODIUM -->
+      <div id="podium-overlay" class="modal-backdrop hidden">
+        <div class="modal-card podium-card">
+          <div class="kicker gold">MISSION COMPLETE</div>
+          <h2 id="podium-title" class="podium-title">VICTORY!</h2>
+          <div id="podium-reward-pill" class="reward-pill hidden">+100 COINS</div>
+          <div id="podium-standings" class="stack-list" style="margin-bottom:18px"></div>
+          <div class="podium-actions">
+            <button id="btn-play-again" class="cta-primary full">PLAY AGAIN →</button>
+            <button id="btn-back-lobby" class="btn-glass full">LOBBY</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
