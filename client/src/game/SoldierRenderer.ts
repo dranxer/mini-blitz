@@ -1,4 +1,4 @@
-import { SoldierAvatar, WEAPONS, WeaponId } from '@shared/types';
+import { SoldierAvatar, TeamId, WEAPONS, WeaponId } from '@shared/types';
 
 export interface DrawSoldierParams {
   x: number;
@@ -13,6 +13,10 @@ export interface DrawSoldierParams {
   recoil: number;
   muzzleFlash: number;
   weapon: WeaponId;
+  dualWield?: boolean;
+  shield?: number;
+  team?: TeamId;
+  emoteText?: string;
   avatar: SoldierAvatar;
   name: string;
   hp: number;
@@ -232,6 +236,67 @@ export function drawWeaponSilhouette(ctx: CanvasRenderingContext2D, weapon: Weap
     ctx.beginPath();
     ctx.arc(36, -2.5, 1.8, 0, Math.PI * 2);
     ctx.fill();
+  } else if (weapon === 'sawgun') {
+    // Iconic Mini Militia Ripsaw Blade Launcher (industrial yellow/steel housing + exposed circular sawblade!)
+    ctx.fillStyle = '#2d343c';
+    ctx.fillRect(-8, -5, 10, 8);
+    ctx.strokeRect(-8, -5, 10, 8);
+    ctx.fillStyle = '#ca8a04';
+    ctx.beginPath();
+    ctx.roundRect(1, -7.5, 22, 11, 2);
+    ctx.fill(); ctx.stroke();
+    // Exposed toothed steel circular sawblade peeking from launcher slot
+    ctx.fillStyle = '#cbd5e1';
+    ctx.beginPath();
+    ctx.arc(24, -2, 7, -Math.PI * 0.65, Math.PI * 0.65);
+    ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#ef4444';
+    ctx.beginPath();
+    ctx.arc(23, -2, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (weapon === 'laser') {
+    // Sleek Tactical Phaser Laser Rifle with glowing cyan plasma coils
+    ctx.fillStyle = '#1f262d';
+    ctx.fillRect(-10, -4.5, 12, 7.5);
+    ctx.strokeRect(-10, -4.5, 12, 7.5);
+    ctx.fillStyle = '#475569';
+    ctx.beginPath();
+    ctx.roundRect(2, -6.5, 26, 9, 2);
+    ctx.fill(); ctx.stroke();
+    // Glowing cyan energy cells
+    ctx.fillStyle = '#38bdf8';
+    for (let lx = 6; lx <= 20; lx += 5) ctx.fillRect(lx, -4.5, 3.2, 5);
+    // Emitter barrel
+    ctx.fillStyle = '#0ea5e9';
+    ctx.fillRect(28, -4.2, 9, 4.4);
+    ctx.strokeRect(28, -4.2, 9, 4.4);
+  } else if (weapon === 'minigun') {
+    // M134 Vulcan 6-Barrel Rotary Minigun with chainsaw handle & ammo drum!
+    // Top carry bar
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(-4, -7); ctx.lineTo(0, -13); ctx.lineTo(14, -13); ctx.lineTo(16, -7);
+    ctx.stroke();
+    // Under-slung ammo drum
+    ctx.fillStyle = '#3f4d2e';
+    ctx.beginPath();
+    ctx.roundRect(0, 2, 14, 9, 3);
+    ctx.fill(); ctx.stroke();
+    // Heavy rotary motor housing
+    ctx.fillStyle = '#2c333b';
+    ctx.fillRect(-8, -7, 22, 11);
+    ctx.strokeRect(-8, -7, 22, 11);
+    // Multi-barrel rotary cluster + clamp rings
+    ctx.fillStyle = '#525d68';
+    ctx.fillRect(14, -6.5, 24, 2.8);
+    ctx.fillRect(14, -2.8, 24, 2.8);
+    ctx.fillRect(14, 0.8, 24, 2.8);
+    ctx.strokeRect(14, -6.5, 24, 10);
+    ctx.fillStyle = '#1b2025';
+    ctx.fillRect(22, -7.2, 3, 11.4);
+    ctx.fillRect(32, -7.2, 3, 11.4);
   }
   ctx.restore();
 }
@@ -627,6 +692,15 @@ export function drawSoldier(ctx: CanvasRenderingContext2D, p: DrawSoldierParams)
   ctx.roundRect(-5, -4, 15, 7.5, 3.5);
   ctx.fill(); ctx.stroke();
 
+  // Draw off-hand AKIMBO secondary gun when dual-wielding!
+  if (p.dualWield) {
+    ctx.save();
+    ctx.translate(10, -5);
+    ctx.globalAlpha = 0.92;
+    drawWeaponSilhouette(ctx, p.weapon, 0.98);
+    ctx.restore();
+  }
+
   // Draw the active military weapon!
   ctx.save();
   ctx.translate(5, 1.5);
@@ -666,6 +740,19 @@ export function drawSoldier(ctx: CanvasRenderingContext2D, p: DrawSoldierParams)
   ctx.restore(); // end aim arm
   ctx.restore(); // end facing flip
 
+  // 7.5 Tactical Energy Shield Aura (when Soldier has Armor Shield > 0!)
+  if (p.shield && p.shield > 0) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.65)';
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.1)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(0, -5 + crouchOffset * 0.5, 23, 31, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
   // 8. Reloading Radial Arc Indicator
   if (p.reloadingFrac > 0) {
     ctx.strokeStyle = 'rgba(0,0,0,0.6)';
@@ -680,9 +767,9 @@ export function drawSoldier(ctx: CanvasRenderingContext2D, p: DrawSoldierParams)
     ctx.stroke();
   }
 
-  // 9. Crisp Tactical Nameplate & Segmented Health Bar (for rivals & bots)
+  // 9. Crisp Tactical Nameplate, Team Indicator & Segmented Health/Shield Bar
   if (!p.isLocal) {
-    const barW = 38;
+    const barW = 40;
     const barY = -47 + crouchOffset;
     const hpFrac = Math.max(0, Math.min(1, p.hp / p.maxHp));
 
@@ -691,12 +778,47 @@ export function drawSoldier(ctx: CanvasRenderingContext2D, p: DrawSoldierParams)
     ctx.fillStyle = hpFrac > 0.5 ? '#65a30d' : hpFrac > 0.25 ? '#d97706' : '#dc2626';
     ctx.fillRect(-barW / 2, barY, barW * hpFrac, 4);
 
+    if (p.shield && p.shield > 0) {
+      const shFrac = Math.min(1, p.shield / 50);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(-barW / 2, barY - 4, barW * shFrac, 2.5);
+    }
+
+    const teamTag = p.team === 'alpha' ? '[A] ' : p.team === 'bravo' ? '[B] ' : '';
+    const labelColor =
+      p.team === 'alpha' ? '#60a5fa' :
+      p.team === 'bravo' ? '#f87171' :
+      p.isLeader ? '#fbbf24' : '#e2e8f0';
+
     ctx.font = '800 10px JetBrains Mono, monospace';
     ctx.textAlign = 'center';
-    ctx.fillStyle = 'rgba(10, 13, 16, 0.8)';
-    ctx.fillText(p.isLeader ? `★ ${p.name}` : p.name, 1, barY - 4);
-    ctx.fillStyle = p.isLeader ? '#fbbf24' : '#e2e8f0';
-    ctx.fillText(p.isLeader ? `★ ${p.name}` : p.name, 0, barY - 5);
+    ctx.fillStyle = 'rgba(10, 13, 16, 0.85)';
+    ctx.fillText(p.isLeader ? `★ ${teamTag}${p.name}` : `${teamTag}${p.name}`, 1, barY - 6);
+    ctx.fillStyle = labelColor;
+    ctx.fillText(p.isLeader ? `★ ${teamTag}${p.name}` : `${teamTag}${p.name}`, 0, barY - 7);
+  }
+
+  // 10. Comic Quick-Chat Speech Bubble (Keys 1-4!)
+  if (p.emoteText) {
+    ctx.save();
+    ctx.font = '800 10.5px JetBrains Mono, monospace';
+    const tw = Math.max(54, ctx.measureText(p.emoteText).width + 16);
+    const by = -76 + crouchOffset;
+    ctx.fillStyle = '#f8fafc';
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(-tw / 2, by, tw, 21, 7);
+    ctx.fill(); ctx.stroke();
+    // Little pointer triangle
+    ctx.beginPath();
+    ctx.moveTo(-4, by + 21); ctx.lineTo(0, by + 27); ctx.lineTo(5, by + 21);
+    ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#0f172a';
+    ctx.textAlign = 'center';
+    ctx.fillText(p.emoteText, 0, by + 14);
+    ctx.restore();
   }
 
   ctx.restore();

@@ -1,16 +1,20 @@
 import {
+  BotDifficulty,
   DEFAULT_AVATAR,
+  GameMode,
   MAPS,
   MATCH_DURATION_SEC,
   MapDef,
   MapId,
   NetSoldierState,
   PICKUP_WEAPONS,
+  QUICK_EMOTES,
   RESPAWN_TIME_SEC,
   RectBlock,
   ServerToClientMsg,
   SoldierAvatar,
   SponsorConfig,
+  TeamId,
   WEAPONS,
   WeaponId,
 } from '@shared/types';
@@ -40,12 +44,16 @@ interface SoldierEntity {
 
   hp: number;
   maxHp: number;
+  shield: number;
+  sinceDamaged: number;
+  team: TeamId;
   alive: boolean;
   respawnTimer: number;
   invulnTimer: number;
 
-  // Dual weapon inventory just like Mini Militia!
+  // Dual weapon inventory + AKIMBO dual-wielding!
   weapons: [WeaponId, WeaponId];
+  dualWield: [boolean, boolean];
   activeSlot: 0 | 1;
   ammo: [number, number];
   reloadTimer: number;
@@ -60,9 +68,15 @@ interface SoldierEntity {
 
   kills: number;
   deaths: number;
+  headshots: number;
+  hillScore: number;
   streak: number;
   bestStreak: number;
   lastAttackerId: string | null;
+
+  // Quick-chat speech bubble
+  emoteText?: string;
+  emoteTimer?: number;
 
   // Bot AI timers
   botMoveDir: number;
@@ -91,6 +105,10 @@ interface Bullet {
   color: string;
   explosive: boolean;
   flame: boolean;
+  beam?: boolean;
+  bouncesLeft?: number;
+  bouncedCount?: number;
+  rot?: number;
   isLocalAuth: boolean;
 }
 
@@ -132,10 +150,27 @@ interface LivePickup {
   id: string;
   x: number;
   y: number;
-  kind: 'weapon' | 'medkit' | 'grenade';
+  kind: 'weapon' | 'medkit' | 'grenade' | 'shield';
   weapon?: WeaponId;
   active: boolean;
   respawnTimer: number;
+  oneShot?: boolean;
+}
+
+interface LiveCrate {
+  blockIdx: number;
+  hp: number;
+  maxHp: number;
+  destroyed: boolean;
+  respawnTimer: number;
+}
+
+interface ScorchMark {
+  x: number;
+  y: number;
+  r: number;
+  life: number;
+  maxLife: number;
 }
 
 interface LiveBarrel {
@@ -183,8 +218,24 @@ export class GameEngine {
   private floaters: FloatingNum[] = [];
   private pickups: LivePickup[] = [];
   private barrels: LiveBarrel[] = [];
+  private crates: LiveCrate[] = [];
+  private scorchMarks: ScorchMark[] = [];
 
   public currentMapId: MapId = 'outpost';
+  public gameMode: GameMode = 'ffa';
+  public botDifficulty: BotDifficulty = 'veteran';
+  private firstBloodClaimed = false;
+  private hillIndex = 0;
+  private hillSwitchTimer = 35;
+  private hillTickAccum = 0;
+  private hillHolderName = '';
+  private hillContested = false;
+  private teamAlphaScore = 0;
+  private teamBravoScore = 0;
+  private localShotsFired = 0;
+  private localShotsHit = 0;
+  private showScoreboard = false;
+  private showHelpOverlay = false;
   public currentSponsor: SponsorConfig = {
     brandName: 'SPONSOR THIS OUTPOST',
     tagline: 'YOUR BRAND IN-GAME • CLICK SPONSOR ME',
@@ -293,13 +344,22 @@ export class GameEngine {
         if (e.code === 'KeyE') this.interactQueued = true;
         if (e.code === 'KeyQ') this.swapLocalWeapon();
         if (e.code === 'KeyR') this.startReloadLocal();
+        if (e.code === 'KeyH') this.showHelpOverlay = !this.showHelpOverlay;
+        if (e.code === 'Tab') { e.preventDefault(); this.showScoreboard = true; }
+        if (e.code === 'Digit1') this.triggerLocalEmote(QUICK_EMOTES[0].text);
+        if (e.code === 'Digit2') this.triggerLocalEmote(QUICK_EMOTES[1].text);
+        if (e.code === 'Digit3') this.triggerLocalEmote(QUICK_EMOTES[2].text);
+        if (e.code === 'Digit4') this.triggerLocalEmote(QUICK_EMOTES[3].text);
       }
       this.keys.add(e.code);
-      if (this.mode !== 'lobby' && ['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+      if (this.mode !== 'lobby' && ['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(e.code)) {
         e.preventDefault();
       }
     });
-    window.addEventListener('keyup', (e) => this.keys.delete(e.code));
+    window.addEventListener('keyup', (e) => {
+      this.keys.delete(e.code);
+      if (e.code === 'Tab') this.showScoreboard = false;
+    });
 
     this.canvas.addEventListener('mousemove', (e) => {
       this.mouseX = e.clientX;
@@ -320,6 +380,82 @@ export class GameEngine {
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   }
 
+  private triggerLocalEmote(text: string): void {
+    const me = this.soldiers.get(this.localPlayerId);
+    if (!me || !me.alive) return;
+    me.emoteText = text;
+    me.emoteTimer = 2.6;
+    if (this.mode === 'multiplayer') this.net.send({ type: 'emote', text });
+  }
+
+  public setGameMode(mode: GameMode): void {
+    this.gameMode = mode;
+  }
+
+  public setBotDifficulty(diff: BotDifficulty): void {
+    this.botDifficulty = diff;
+  }
+
+  private getEffectiveMag(s: SoldierEntity, slot: 0 | 1): number {
+    const base = WEAPONS[s.weapons[slot]].magSize;
+    return s.dualWield[slot] ? Math.round(base * 1.75) : base;
+  }
+
+  private getActiveBlocks(m: MapDef): RectBlock[] {
+    if (this.crates.length === 0) return m.blocks;
+    const destroyedSet = new Set<number>();
+    for (const c of this.crates) if (c.destroyed) destroyedSet.add(c.blockIdx);
+    if (destroyedSet.size === 0) return m.blocks;
+    return m.blocks.filter((_, idx) => !destroyedSet.has(idx));
+  }
+
+  private damageCrate(blockIdx: number, dmg: number, m: MapDef): void {
+    const c = this.crates.find((cr) => cr.blockIdx === blockIdx);
+    if (!c || c.destroyed) return;
+    c.hp -= dmg;
+    const blk = m.blocks[blockIdx];
+    if (c.hp <= 0) {
+      c.destroyed = true;
+      c.respawnTimer = 24;
+      this.audio.playCrateBreak();
+      const cx = blk.x + blk.w / 2;
+      const cy = blk.y + blk.h / 2;
+      // Flying timber splinters!
+      for (let k = 0; k < 16; k++) {
+        const a = Math.random() * Math.PI * 2;
+        const spd = 80 + Math.random() * 220;
+        this.particles.push({
+          x: cx + (Math.random() - 0.5) * blk.w * 0.6,
+          y: cy + (Math.random() - 0.5) * blk.h * 0.6,
+          vx: Math.cos(a) * spd,
+          vy: Math.sin(a) * spd - 90,
+          size: 5 + Math.random() * 4,
+          color: k % 2 === 0 ? '#765b39' : '#4a351d',
+          life: 0,
+          maxLife: 0.65 + Math.random() * 0.35,
+          gravity: 600,
+          isShell: true,
+          rot: Math.random() * 6,
+          vrot: (Math.random() - 0.5) * 16,
+        });
+      }
+      // Drop a surprise bonus Shield / Medkit / Power Weapon right where the crate shattered!
+      const roll = Math.random();
+      const dropKind: LivePickup['kind'] = roll < 0.35 ? 'shield' : roll < 0.62 ? 'medkit' : 'weapon';
+      const powerWeps: WeaponId[] = ['sawgun', 'laser', 'minigun', 'rpg', 'sniper', 'shotgun'];
+      this.pickups.push({
+        id: `crate_drop_${blockIdx}_${Date.now()}`,
+        x: cx,
+        y: blk.y + blk.h - 28,
+        kind: dropKind,
+        weapon: dropKind === 'weapon' ? powerWeps[Math.floor(Math.random() * powerWeps.length)] : undefined,
+        active: true,
+        respawnTimer: 0,
+        oneShot: true,
+      });
+    }
+  }
+
   private swapLocalWeapon(): void {
     const me = this.soldiers.get(this.localPlayerId);
     if (!me || !me.alive) return;
@@ -332,7 +468,7 @@ export class GameEngine {
     const me = this.soldiers.get(this.localPlayerId);
     if (!me || !me.alive || me.reloadTimer > 0) return;
     const wId = me.weapons[me.activeSlot];
-    if (me.ammo[me.activeSlot] >= WEAPONS[wId].magSize) return;
+    if (me.ammo[me.activeSlot] >= this.getEffectiveMag(me, me.activeSlot)) return;
     me.reloadMax = WEAPONS[wId].reloadMs / 1000;
     me.reloadTimer = me.reloadMax;
     this.audio.playReload();
@@ -344,6 +480,18 @@ export class GameEngine {
     this.grenades = [];
     this.particles = [];
     this.floaters = [];
+    this.scorchMarks = [];
+    this.firstBloodClaimed = false;
+    this.hillIndex = 0;
+    this.hillSwitchTimer = 35;
+    this.hillTickAccum = 0;
+    this.hillHolderName = '';
+    this.hillContested = false;
+    this.teamAlphaScore = 0;
+    this.teamBravoScore = 0;
+    this.localShotsFired = 0;
+    this.localShotsHit = 0;
+    this.showScoreboard = false;
     this.pickups = m.pickups.map((p) => ({
       id: p.id,
       x: p.x,
@@ -354,6 +502,12 @@ export class GameEngine {
       respawnTimer: 0,
     }));
     this.barrels = m.barrels.map((b) => ({ id: b.id, x: b.x, y: b.y, hp: 35, active: true, respawnTimer: 0 }));
+    this.crates = [];
+    m.blocks.forEach((blk, idx) => {
+      if (blk.kind === 'crate') {
+        this.crates.push({ blockIdx: idx, hp: 75, maxHp: 75, destroyed: false, respawnTimer: 0 });
+      }
+    });
   }
 
   private spawnSoldier(params: {
@@ -366,6 +520,7 @@ export class GameEngine {
     x: number;
     y: number;
     primary?: WeaponId;
+    team?: TeamId;
   }): SoldierEntity {
     const primary: WeaponId = params.primary || 'rifle';
     const s: SoldierEntity = {
@@ -380,10 +535,14 @@ export class GameEngine {
       jetFuel: 100,
       hp: 100,
       maxHp: 100,
+      shield: 0,
+      sinceDamaged: 10,
+      team: params.team || 'none',
       alive: true,
       respawnTimer: 0,
       invulnTimer: 1.6,
       weapons: [primary, 'pistol'],
+      dualWield: [false, false],
       activeSlot: 0,
       ammo: [WEAPONS[primary].magSize, WEAPONS.pistol.magSize],
       reloadTimer: 0,
@@ -396,6 +555,8 @@ export class GameEngine {
       muzzleFlash: 0,
       kills: 0,
       deaths: 0,
+      headshots: 0,
+      hillScore: 0,
       streak: 0,
       bestStreak: 0,
       lastAttackerId: null,
@@ -448,6 +609,7 @@ export class GameEngine {
 
     const m = MAPS[mapId];
     const sp0 = m.spawns[0];
+    const isTdm = this.gameMode === 'tdm';
     this.spawnSoldier({
       id: this.localPlayerId,
       name: (name || 'SOLDIER').toUpperCase(),
@@ -458,6 +620,7 @@ export class GameEngine {
       x: sp0.x,
       y: sp0.y,
       primary: 'rifle',
+      team: isTdm ? 'alpha' : 'none',
     });
 
     for (let i = 0; i < 5; i++) {
@@ -473,12 +636,14 @@ export class GameEngine {
         x: sp.x,
         y: sp.y,
         primary: PICKUP_WEAPONS[i % PICKUP_WEAPONS.length],
+        team: isTdm ? (i < 2 ? 'alpha' : 'bravo') : 'none',
       });
     }
 
     this.camX = sp0.x;
     this.camY = sp0.y;
-    this.callbacks.onBanner(`${m.icon} ${m.name} — FLY & FIGHT!`, '#fbbf24');
+    const modeLabel = this.gameMode === 'tdm' ? 'TEAM DEATHMATCH' : this.gameMode === 'koth' ? 'KING OF THE HILL' : 'FREE-FOR-ALL';
+    this.callbacks.onBanner(`${m.icon} ${m.name} · ${modeLabel}!`, '#fbbf24');
   }
 
   public returnToLobby(): void {
@@ -521,6 +686,8 @@ export class GameEngine {
       this.timeRemaining = msg.timeRemaining;
 
       for (const p of msg.players) this.addNetSoldier(p, p.id === msg.playerId);
+      const me = this.soldiers.get(this.localPlayerId);
+      if (me) { this.camX = me.x; this.camY = me.y; }
       if (msg.players.length === 1) {
         const spList = MAPS[msg.mapId].spawns;
         for (let i = 0; i < 3; i++) {
@@ -530,15 +697,24 @@ export class GameEngine {
         }
       }
       this.callbacks.onRoomJoined(msg.code, msg.mapId);
-      this.callbacks.onBanner(`ROOM ${msg.code} — SHARE CODE WITH FRIENDS!`, '#fbbf24');
+      this.callbacks.onBanner(
+        msg.players.length === 1
+          ? `ROOM ${msg.code} — SHARE CODE (WARMUP BOTS ACTIVE)`
+          : `ROOM ${msg.code} — LIVE PVP (${msg.players.length} PLAYERS)!`,
+        '#fbbf24'
+      );
       return;
     }
 
     if (this.mode !== 'multiplayer') return;
 
     if (msg.type === 'player_joined') {
+      // Remove any local-only warmup bots as soon as a real opponent joins so zero ghost/invisible bots exist!
+      for (const sid of Array.from(this.soldiers.keys())) {
+        if (sid.startsWith('mpbot_')) this.soldiers.delete(sid);
+      }
       this.addNetSoldier(msg.player, false);
-      this.callbacks.onBanner(`${msg.player.name} DROPPED IN!`, '#22c55e');
+      this.callbacks.onBanner(`${msg.player.name} DROPPED IN — LIVE PVP!`, '#22c55e');
     } else if (msg.type === 'player_left') {
       this.soldiers.delete(msg.playerId);
     } else if (msg.type === 'player_state') {
@@ -588,7 +764,7 @@ export class GameEngine {
     } else if (msg.type === 'soldier_respawned') {
       const s = this.soldiers.get(msg.playerId);
       if (!s) return;
-      s.alive = true; s.hp = msg.hp; s.x = msg.x; s.y = msg.y; s.vx = 0; s.vy = 0; s.invulnTimer = 1.8;
+      s.alive = true; s.hp = msg.hp; s.shield = 0; s.x = msg.x; s.y = msg.y; s.netX = msg.x; s.netY = msg.y; s.vx = 0; s.vy = 0; s.invulnTimer = 1.8;
       if (s.isLocal) this.elRespawn?.classList.add('hidden');
     } else if (msg.type === 'timer_sync') {
       this.timeRemaining = msg.timeRemaining;
@@ -596,6 +772,9 @@ export class GameEngine {
       this.matchEnded = true;
       const me = this.soldiers.get(this.localPlayerId);
       this.callbacks.onMatchOver(msg.standings, me?.kills ?? 0, msg.standings[0]?.id === this.localPlayerId, me?.bestStreak ?? 0);
+    } else if (msg.type === 'player_emote') {
+      const s = this.soldiers.get(msg.playerId);
+      if (s) { s.emoteText = msg.text; s.emoteTimer = 2.6; }
     } else if (msg.type === 'match_restarted') {
       this.matchEnded = false;
       this.timeRemaining = msg.timeRemaining;
@@ -607,6 +786,7 @@ export class GameEngine {
   private addNetSoldier(p: NetSoldierState, isLocal: boolean): void {
     const s = this.spawnSoldier({ id: p.id, name: p.name, avatar: p.avatar, isBot: p.isBot, isLocal, isRemoteHuman: !isLocal && !p.isBot, x: p.x, y: p.y, primary: p.weapon });
     s.hp = p.hp; s.kills = p.kills; s.deaths = p.deaths; s.alive = p.alive;
+    s.netX = p.x; s.netY = p.y; s.netAim = p.aimAngle;
   }
 
   // ==========================================
@@ -616,6 +796,7 @@ export class GameEngine {
     if (s.fireCooldown > 0 || s.reloadTimer > 0 || !s.alive) return;
     const wId = s.weapons[s.activeSlot];
     const w = WEAPONS[wId];
+    const isDual = s.dualWield[s.activeSlot];
 
     if (s.ammo[s.activeSlot] <= 0) {
       s.reloadMax = w.reloadMs / 1000;
@@ -625,19 +806,21 @@ export class GameEngine {
     }
 
     s.ammo[s.activeSlot] -= 1;
-    s.fireCooldown = w.fireRateMs / 1000;
+    s.fireCooldown = (w.fireRateMs / 1000) * (isDual ? 0.6 : 1);
     s.recoil = 1.0;
     s.muzzleFlash = 0.055;
+    if (s.isLocal) this.localShotsFired += 1;
 
+    const altOff = isDual ? (s.ammo[s.activeSlot] % 2 === 0 ? -5 : 4) : 0;
     const muzX = s.x + Math.cos(s.aimAngle) * (w.length + 6);
-    const muzY = s.y - 6 + Math.sin(s.aimAngle) * (w.length + 6);
+    const muzY = s.y - 6 + altOff + Math.sin(s.aimAngle) * (w.length + 6);
     this.spawnBullets(s, wId, muzX, muzY, s.aimAngle, true);
 
     // Eject spinning brass shell casing!
-    if (!w.flame && !w.explosive) {
+    if (!w.flame && !w.explosive && !w.beam && !w.bounces) {
       this.particles.push({
         x: s.x,
-        y: s.y - 8,
+        y: s.y - 8 + altOff,
         vx: -s.facing * (70 + Math.random() * 60),
         vy: -(110 + Math.random() * 70),
         size: 4,
@@ -651,12 +834,13 @@ export class GameEngine {
       });
     }
 
-    // Recoil kickback
-    s.vx -= Math.cos(s.aimAngle) * w.recoil * 6;
-    s.vy -= Math.sin(s.aimAngle) * w.recoil * 3;
+    // Recoil kickback (+ iconic Minigun mid-air jet thrust recoil!)
+    const kbMul = w.selfKnockback ? w.selfKnockback : w.recoil * 6;
+    s.vx -= Math.cos(s.aimAngle) * kbMul;
+    s.vy -= Math.sin(s.aimAngle) * (w.selfKnockback ? w.selfKnockback * 0.55 : w.recoil * 3);
     if (s.isLocal) {
       this.audio.playShot(wId);
-      this.shakeMag = Math.max(this.shakeMag, w.recoil * 0.75);
+      this.shakeMag = Math.max(this.shakeMag, w.recoil * 0.72);
       if (this.mode === 'multiplayer') this.net.send({ type: 'shoot', weapon: wId, x: muzX, y: muzY, angle: s.aimAngle });
     }
 
@@ -668,7 +852,7 @@ export class GameEngine {
 
   private spawnBullets(owner: SoldierEntity, wId: WeaponId, x: number, y: number, angle: number, isAuth: boolean): void {
     const w = WEAPONS[wId];
-    const spreadMult = owner.crouching ? 0.55 : 1.0;
+    const spreadMult = owner.crouching ? 0.52 : owner.dualWield[owner.activeSlot] ? 1.25 : 1.0;
     for (let i = 0; i < w.pellets; i++) {
       const a = angle + (Math.random() - 0.5) * w.spread * spreadMult;
       this.bullets.push({
@@ -683,6 +867,10 @@ export class GameEngine {
         color: w.color,
         explosive: !!w.explosive,
         flame: !!w.flame,
+        beam: !!w.beam,
+        bouncesLeft: w.bounces || 0,
+        bouncedCount: 0,
+        rot: 0,
         isLocalAuth: isAuth || owner.isBot,
       });
     }
@@ -702,6 +890,8 @@ export class GameEngine {
 
   private detonateExplosion(cx: number, cy: number, radius: number, maxDmg: number, ownerId: string, source: string, isAuth: boolean): void {
     this.spawnExplosionVisual(cx, cy, radius, '#f97316');
+    this.scorchMarks.push({ x: cx, y: cy, r: radius * 0.42, life: 0, maxLife: 18 });
+    if (this.scorchMarks.length > 24) this.scorchMarks.shift();
     this.audio.playExplosion(radius > 100);
     const local = this.soldiers.get(this.localPlayerId);
     if (local && Math.hypot(local.x - cx, local.y - cy) < 520) {
@@ -709,9 +899,20 @@ export class GameEngine {
     }
     if (!isAuth) return;
 
+    const m = MAPS[this.currentMapId];
+    // Shatter nearby destructible supply crates!
+    for (const c of this.crates) {
+      if (c.destroyed) continue;
+      const blk = m.blocks[c.blockIdx];
+      if (Math.hypot(blk.x + blk.w / 2 - cx, blk.y + blk.h / 2 - cy) < radius + 45) {
+        this.damageCrate(c.blockIdx, maxDmg, m);
+      }
+    }
+
     const owner = this.soldiers.get(ownerId) || null;
     for (const s of this.soldiers.values()) {
       if (!s.alive) continue;
+      if (this.gameMode === 'tdm' && owner && owner.id !== s.id && owner.team !== 'none' && owner.team === s.team) continue;
       const dx = s.x - cx;
       const dy = s.y - cy;
       const d = Math.hypot(dx, dy);
@@ -733,24 +934,55 @@ export class GameEngine {
     }
   }
 
-  private applyDamage(victim: SoldierEntity, attacker: SoldierEntity | null, damage: number, kbX: number, kbY: number, source: string): void {
+  private applyDamage(
+    victim: SoldierEntity,
+    attacker: SoldierEntity | null,
+    damage: number,
+    kbX: number,
+    kbY: number,
+    source: string,
+    isHeadshot = false
+  ): void {
     if (!victim.alive || victim.invulnTimer > 0) return;
+    if (this.gameMode === 'tdm' && attacker && attacker.id !== victim.id && attacker.team !== 'none' && attacker.team === victim.team) {
+      return; // Zero friendly fire in Team Deathmatch!
+    }
     if (this.mode === 'multiplayer' && victim.isRemoteHuman) {
+      // ONLY our real local player can report damage to remote human opponents (never local warmup bots!)
+      if (!attacker?.isLocal) return;
       this.net.send({ type: 'hit_soldier', targetId: victim.id, damage, kbX, kbY, source });
-      if (attacker?.isLocal) this.audio.playHit();
+      if (isHeadshot) this.audio.playHeadshot(); else this.audio.playHit();
+      this.hitMarkerTimer = 0.18;
+      this.hitMarkerKill = false;
       return;
     }
 
-    victim.hp = Math.max(0, victim.hp - damage);
+    victim.sinceDamaged = 0;
+    let remaining = damage;
+    let absorbedByShield = false;
+    if (victim.shield > 0) {
+      const absorb = Math.min(victim.shield, remaining);
+      victim.shield -= absorb;
+      remaining -= absorb;
+      absorbedByShield = absorb > 0;
+    }
+    if (remaining > 0) victim.hp = Math.max(0, victim.hp - remaining);
     victim.vx += kbX;
     victim.vy += kbY;
     if (attacker && attacker.id !== victim.id) victim.lastAttackerId = attacker.id;
 
-    this.spawnSparks(victim.x, victim.y - 8, '#ef4444', 6);
-    this.addFloater(victim.x, victim.y - 38, `-${Math.round(damage)}`, damage >= 70 ? '#fbbf24' : '#f87171');
+    this.spawnSparks(victim.x, victim.y - (isHeadshot ? 20 : 8), absorbedByShield ? '#38bdf8' : isHeadshot ? '#fbbf24' : '#ef4444', isHeadshot ? 10 : 6);
+    this.addFloater(
+      victim.x,
+      victim.y - 38,
+      isHeadshot ? `🎯 -${Math.round(damage)}` : `-${Math.round(damage)}`,
+      absorbedByShield ? '#38bdf8' : isHeadshot || damage >= 70 ? '#fbbf24' : '#f87171'
+    );
     if (attacker?.isLocal || victim.isLocal) {
-      this.audio.playHit();
+      if (isHeadshot && attacker?.isLocal) this.audio.playHeadshot();
+      else this.audio.playHit();
       if (attacker?.isLocal && !victim.isLocal) {
+        this.localShotsHit += 1;
         this.hitMarkerTimer = 0.18;
         this.hitMarkerKill = victim.hp <= 0;
       }
@@ -762,16 +994,26 @@ export class GameEngine {
 
     if (victim.hp <= 0) {
       victim.alive = false;
+      victim.shield = 0;
       victim.deaths += 1;
       victim.streak = 0;
       victim.respawnTimer = RESPAWN_TIME_SEC;
       this.spawnExplosionVisual(victim.x, victim.y, 50, victim.avatar.suitColor);
       if (attacker && attacker.id !== victim.id) {
         attacker.kills += 1;
+        if (isHeadshot) attacker.headshots += 1;
         attacker.streak += 1;
         attacker.bestStreak = Math.max(attacker.bestStreak, attacker.streak);
+        if (this.gameMode === 'tdm') {
+          if (attacker.team === 'alpha') this.teamAlphaScore += 1;
+          else if (attacker.team === 'bravo') this.teamBravoScore += 1;
+        }
+        if (attacker.isBot && Math.random() < 0.28) {
+          attacker.emoteText = attacker.streak >= 3 ? 'UNSTOPPABLE!' : QUICK_EMOTES[Math.floor(Math.random() * QUICK_EMOTES.length)].text;
+          attacker.emoteTimer = 2.2;
+        }
       }
-      this.announceKO(attacker ?? undefined, victim, source);
+      this.announceKO(attacker ?? undefined, victim, isHeadshot ? `${source} 🎯` : source);
     }
   }
 
@@ -781,10 +1023,29 @@ export class GameEngine {
     const isLocalVictim = victim.id === this.localPlayerId;
     this.callbacks.onKillFeed(killer ? killer.name : 'HAZARD', victim.name, source, isLocalKill || isLocalVictim);
 
+    if (!this.firstBloodClaimed && killer && killer.id !== victim.id) {
+      this.firstBloodClaimed = true;
+      if (isLocalKill) {
+        this.audio.playStreak(3);
+        this.callbacks.onBanner(`🩸 FIRST BLOOD — ${victim.name}!`, '#ef4444');
+        return;
+      }
+    }
+
     if (isLocalKill) {
-      this.audio.playKO(true);
-      const streak = killer!.streak >= 3 ? `🔥 ${killer!.streak}× KILLING SPREE!` : killer!.streak === 2 ? '⚡ DOUBLE KILL!' : `💥 ELIMINATED ${victim.name}!`;
-      this.callbacks.onBanner(streak, '#fbbf24');
+      const st = killer!.streak;
+      if (st >= 2) this.audio.playStreak(st);
+      else this.audio.playKO(true);
+      const streak =
+        st >= 7 ? `👑 GODLIKE (${st}× STREAK)!` :
+        st >= 5 ? `💀 UNSTOPPABLE (${st}×)!` :
+        st === 4 ? '🔥 MEGA KILL (4×)!' :
+        st === 3 ? '🔥 TRIPLE KILL!' :
+        st === 2 ? '⚡ DOUBLE KILL!' :
+        source.includes('🎯') ? `🎯 HEADSHOT KO — ${victim.name}!` :
+        source.includes('RICOCHET') ? `🪚 RICOCHET KILL — ${victim.name}!` :
+        `💥 ELIMINATED ${victim.name}!`;
+      this.callbacks.onBanner(streak, st >= 3 ? '#f97316' : '#fbbf24');
     } else if (isLocalVictim) {
       this.audio.playKO(false);
       if (this.elRespawn && this.elRespawnSub) {
@@ -855,17 +1116,62 @@ export class GameEngine {
 
   private stepSimulation(dt: number): void {
     const m = MAPS[this.currentMapId];
+    const activeBlocks = this.getActiveBlocks(m);
 
     if (this.mode === 'solo') {
       this.timeRemaining = Math.max(0, this.timeRemaining - dt);
       if (this.timeRemaining <= 0) {
         this.matchEnded = true;
+        const scoreOf = (s: SoldierEntity) => (this.gameMode === 'koth' ? s.hillScore : s.kills);
         const standings = Array.from(this.soldiers.values())
-          .sort((a, b) => b.kills - a.kills || a.deaths - b.deaths)
+          .sort((a, b) => scoreOf(b) - scoreOf(a) || b.kills - a.kills || a.deaths - b.deaths)
           .map((s) => ({ id: s.id, name: s.name, suitColor: s.avatar.suitColor, kills: s.kills, deaths: s.deaths }));
         const me = this.soldiers.get(this.localPlayerId);
-        this.callbacks.onMatchOver(standings, me?.kills ?? 0, standings[0]?.id === this.localPlayerId, me?.bestStreak ?? 0);
+        const localWon =
+          this.gameMode === 'tdm'
+            ? this.teamAlphaScore >= this.teamBravoScore
+            : standings[0]?.id === this.localPlayerId;
+        this.callbacks.onMatchOver(standings, me?.kills ?? 0, localWon, me?.bestStreak ?? 0);
         return;
+      }
+    }
+
+    // Crate respawn timers + scorch decal fading
+    for (const c of this.crates) {
+      if (c.destroyed) {
+        c.respawnTimer -= dt;
+        if (c.respawnTimer <= 0) { c.destroyed = false; c.hp = c.maxHp; }
+      }
+    }
+    for (let i = this.scorchMarks.length - 1; i >= 0; i--) {
+      this.scorchMarks[i].life += dt;
+      if (this.scorchMarks[i].life >= this.scorchMarks[i].maxLife) this.scorchMarks.splice(i, 1);
+    }
+
+    // King of the Hill Capture Logic!
+    if (this.mode !== 'lobby' && this.gameMode === 'koth' && m.hillZones && m.hillZones.length > 0) {
+      this.hillSwitchTimer -= dt;
+      if (this.hillSwitchTimer <= 0) {
+        this.hillSwitchTimer = 35;
+        this.hillIndex = (this.hillIndex + 1) % m.hillZones.length;
+        this.callbacks.onBanner('👑 HILL MOVED — CAPTURE NEW ZONE!', '#fbbf24');
+      }
+      const hz = m.hillZones[this.hillIndex % m.hillZones.length];
+      const inHill: SoldierEntity[] = [];
+      for (const s of this.soldiers.values()) {
+        if (s.alive && s.id !== 'showcase' && Math.hypot(s.x - hz.x, s.y - hz.y) <= hz.r) inHill.push(s);
+      }
+      this.hillContested = inHill.length > 1;
+      if (inHill.length === 1) {
+        this.hillHolderName = inHill[0].name;
+        this.hillTickAccum += dt;
+        if (this.hillTickAccum >= 1.0) {
+          this.hillTickAccum -= 1.0;
+          inHill[0].hillScore += 1;
+          if (inHill[0].isLocal) this.addFloater(inHill[0].x, inHill[0].y - 44, '+1 HILL', '#fbbf24');
+        }
+      } else {
+        this.hillHolderName = inHill.length > 1 ? 'CONTESTED' : '';
       }
     }
 
@@ -903,7 +1209,18 @@ export class GameEngine {
         s.reloadTimer -= dt;
         if (s.reloadTimer <= 0) {
           s.reloadTimer = 0;
-          s.ammo[s.activeSlot] = WEAPONS[s.weapons[s.activeSlot]].magSize;
+          s.ammo[s.activeSlot] = this.getEffectiveMag(s, s.activeSlot);
+        }
+      }
+      if (s.emoteTimer && s.emoteTimer > 0) {
+        s.emoteTimer -= dt;
+        if (s.emoteTimer <= 0) s.emoteText = undefined;
+      }
+      // Classic Mini Militia Out-of-Combat Slow Health Regeneration (starts 5s after last hit!)
+      if (s.alive && s.id !== 'showcase') {
+        s.sinceDamaged += dt;
+        if (s.sinceDamaged >= 5.0 && s.hp < s.maxHp) {
+          s.hp = Math.min(s.maxHp, s.hp + 9 * dt);
         }
       }
 
@@ -949,7 +1266,7 @@ export class GameEngine {
         s.aimAngle = Math.atan2(worldMouseY - (s.y - 6), worldMouseX - s.x);
         s.facing = Math.cos(s.aimAngle) >= 0 ? 1 : -1;
 
-        this.applySoldierMotion(s, moveX, wantJet, m.blocks, dt);
+        this.applySoldierMotion(s, moveX, wantJet, activeBlocks, dt);
 
         if (this.mouseLeft) this.fireSoldierWeapon(s);
         if (this.grenadeQueued) { this.throwGrenade(s); this.grenadeQueued = false; }
@@ -967,7 +1284,7 @@ export class GameEngine {
           }
         }
       } else {
-        this.stepBot(s, allSoldiers, m, dt);
+        this.stepBot(s, allSoldiers, m, activeBlocks, dt);
       }
 
       // Jetpack smoke particles
@@ -1041,29 +1358,52 @@ export class GameEngine {
         }
       }
 
-      // Check Pickups (Weapons, Medkits, Grenades!)
-      for (const pk of this.pickups) {
+      // Check Pickups (Weapons + AKIMBO Dual-Wield, Medkits, Shields & Grenades!)
+      for (let pi = this.pickups.length - 1; pi >= 0; pi--) {
+        const pk = this.pickups[pi];
         if (!pk.active) continue;
-        if (Math.hypot(s.x - pk.x, s.y - pk.y) < 34) {
+        if (Math.hypot(s.x - pk.x, s.y - pk.y) < 36) {
+          const consume = (respawnSec: number) => {
+            if (pk.oneShot) this.pickups.splice(pi, 1);
+            else { pk.active = false; pk.respawnTimer = respawnSec; }
+          };
           if (pk.kind === 'medkit' && s.hp < s.maxHp) {
-            pk.active = false; pk.respawnTimer = 11;
+            consume(11);
             s.hp = Math.min(s.maxHp, s.hp + 45);
             if (s.isLocal) { this.audio.playPickup(); this.addFloater(s.x, s.y - 36, '+45 HP', '#22c55e'); }
+          } else if (pk.kind === 'shield' && s.shield < 50) {
+            consume(14);
+            s.shield = 50;
+            if (s.isLocal) { this.audio.playPickup(); this.addFloater(s.x, s.y - 38, '+50 SHIELD!', '#38bdf8'); }
           } else if (pk.kind === 'grenade' && s.grenades < 5) {
-            pk.active = false; pk.respawnTimer = 10;
+            consume(10);
             s.grenades = Math.min(5, s.grenades + 2);
             if (s.isLocal) { this.audio.playPickup(); this.addFloater(s.x, s.y - 36, '+2 FRAGS', '#fbbf24'); }
           } else if (pk.kind === 'weapon' && pk.weapon) {
-            const wantPickup = !s.isLocal || this.interactQueued || s.weapons[s.activeSlot] === 'pistol' || s.weapons[0] === pk.weapon;
+            const curW = s.weapons[s.activeSlot];
+            const canAkimbo = curW === pk.weapon && !!WEAPONS[pk.weapon].dualWieldable && !s.dualWield[s.activeSlot];
+            const wantPickup = !s.isLocal || this.interactQueued || curW === 'pistol' || canAkimbo;
             if (wantPickup) {
-              pk.active = false; pk.respawnTimer = 9;
-              s.weapons[s.activeSlot] = pk.weapon;
-              s.ammo[s.activeSlot] = WEAPONS[pk.weapon].magSize;
-              s.reloadTimer = 0;
-              if (s.isLocal) {
-                this.interactQueued = false;
-                this.audio.playPickup();
-                this.addFloater(s.x, s.y - 40, `EQUIPPED ${WEAPONS[pk.weapon].shortName}!`, '#fbbf24');
+              consume(9);
+              if (canAkimbo) {
+                s.dualWield[s.activeSlot] = true;
+                s.ammo[s.activeSlot] = this.getEffectiveMag(s, s.activeSlot);
+                s.reloadTimer = 0;
+                if (s.isLocal) {
+                  this.interactQueued = false;
+                  this.audio.playPickup();
+                  this.addFloater(s.x, s.y - 42, `AKIMBO DUAL ${WEAPONS[pk.weapon].shortName}!`, '#fbbf24');
+                }
+              } else {
+                s.weapons[s.activeSlot] = pk.weapon;
+                s.dualWield[s.activeSlot] = false;
+                s.ammo[s.activeSlot] = WEAPONS[pk.weapon].magSize;
+                s.reloadTimer = 0;
+                if (s.isLocal) {
+                  this.interactQueued = false;
+                  this.audio.playPickup();
+                  this.addFloater(s.x, s.y - 40, `EQUIPPED ${WEAPONS[pk.weapon].shortName}!`, '#fbbf24');
+                }
               }
             }
           }
@@ -1072,9 +1412,9 @@ export class GameEngine {
     }
     this.interactQueued = false;
 
-    this.stepBullets(dt, m.blocks, allSoldiers);
-    this.stepGrenades(dt, m.blocks);
-    this.stepParticles(dt, m.blocks);
+    this.stepBullets(dt, m, allSoldiers);
+    this.stepGrenades(dt, activeBlocks);
+    this.stepParticles(dt, activeBlocks);
 
     // Camera follow
     if (this.mode !== 'lobby') {
@@ -1149,20 +1489,26 @@ export class GameEngine {
     this.moveSoldierWithCollisions(s, blocks, dt);
   }
 
-  private stepBot(bot: SoldierEntity, all: SoldierEntity[], m: MapDef, dt: number): void {
+  private stepBot(bot: SoldierEntity, all: SoldierEntity[], m: MapDef, blocks: RectBlock[], dt: number): void {
     bot.botDecisionTimer -= dt;
     if (bot.botDecisionTimer <= 0) {
-      bot.botDecisionTimer = 0.8 + Math.random() * 1.1;
+      bot.botDecisionTimer = 0.75 + Math.random() * 0.95;
       bot.botMoveDir = Math.random() < 0.5 ? -1 : 1;
-      if (Math.random() < 0.45) bot.botJetTimer = 0.45 + Math.random() * 0.65;
+      if (Math.random() < 0.48) bot.botJetTimer = 0.45 + Math.random() * 0.65;
     }
     if (bot.botJetTimer > 0) bot.botJetTimer -= dt;
 
-    // Find nearest rival
+    // Difficulty profile (RECRUIT / VETERAN / INSANE)
+    const aimJitter = this.botDifficulty === 'recruit' ? 0.2 : this.botDifficulty === 'insane' ? 0.025 : 0.075;
+    const fireProb = this.botDifficulty === 'recruit' ? 4.2 : this.botDifficulty === 'insane' ? 11.5 : 7.5;
+    const leadFactor = this.botDifficulty === 'recruit' ? 0.0 : this.botDifficulty === 'insane' ? 0.24 : 0.12;
+
+    // Find nearest hostile rival (respects TDM teams!)
     let target: SoldierEntity | null = null;
     let bestD = Infinity;
     for (const o of all) {
       if (o.id === bot.id || !o.alive || o.id === 'showcase') continue;
+      if (this.gameMode === 'tdm' && bot.team !== 'none' && bot.team === o.team) continue;
       const d = Math.hypot(o.x - bot.x, o.y - bot.y);
       if (d < bestD) { bestD = d; target = o; }
     }
@@ -1171,46 +1517,112 @@ export class GameEngine {
     let wantJet = bot.botJetTimer > 0;
     if (bot.x < 160) moveX = 1;
     if (bot.x > m.width - 160) moveX = -1;
-    if (bot.y > m.height - 180) wantJet = true;
+    if (bot.y > m.height - 190) wantJet = true;
 
-    if (target) {
-      if (bestD > 360) moveX = target.x > bot.x ? 1 : -1;
-      if (target.y < bot.y - 80 && bot.jetFuel > 25) wantJet = true;
-      bot.aimAngle = Math.atan2(target.y - bot.y, target.x - bot.x) + (Math.random() - 0.5) * 0.08;
-      bot.facing = Math.cos(bot.aimAngle) >= 0 ? 1 : -1;
-      if (bestD < 640 && Math.random() < dt * 7) this.fireSoldierWeapon(bot);
-      if (bestD < 420 && bestD > 160 && bot.grenades > 0 && Math.random() < dt * 0.25) this.throwGrenade(bot);
+    // Avoid hovering over Catacombs lava pit!
+    if (m.hazards) {
+      for (const hz of m.hazards) {
+        if (bot.x > hz.x - 20 && bot.x < hz.x + hz.w + 20 && bot.y > hz.y - 110) wantJet = true;
+      }
     }
 
-    this.applySoldierMotion(bot, moveX, wantJet, m.blocks, dt);
+    // Tactical Objective Priority: Medkit when low HP > Active KOTH Hill > Nearby Power Weapon/Shield
+    let objective: { x: number; y: number } | null = null;
+    if (bot.hp < 58) {
+      for (const pk of this.pickups) {
+        if (pk.active && (pk.kind === 'medkit' || pk.kind === 'shield') && Math.hypot(pk.x - bot.x, pk.y - bot.y) < 420) {
+          objective = pk; break;
+        }
+      }
+    }
+    if (!objective && this.gameMode === 'koth' && m.hillZones && m.hillZones.length > 0) {
+      objective = m.hillZones[this.hillIndex % m.hillZones.length];
+    }
+    if (!objective && (bot.weapons[bot.activeSlot] === 'pistol' || bot.shield === 0)) {
+      for (const pk of this.pickups) {
+        if (pk.active && (pk.kind === 'shield' || pk.kind === 'weapon') && Math.hypot(pk.x - bot.x, pk.y - bot.y) < 280) {
+          objective = pk; break;
+        }
+      }
+    }
+
+    if (objective) {
+      if (Math.abs(objective.x - bot.x) > 36) moveX = objective.x > bot.x ? 1 : -1;
+      if (objective.y < bot.y - 50 && bot.jetFuel > 20) wantJet = true;
+    }
+
+    if (target) {
+      if (!objective && bestD > 350) moveX = target.x > bot.x ? 1 : -1;
+      if (!objective && target.y < bot.y - 80 && bot.jetFuel > 25) wantJet = true;
+      const leadX = target.x + target.vx * leadFactor;
+      const leadY = target.y - 6 + target.vy * leadFactor * 0.7;
+      bot.aimAngle = Math.atan2(leadY - (bot.y - 6), leadX - bot.x) + (Math.random() - 0.5) * aimJitter;
+      bot.facing = Math.cos(bot.aimAngle) >= 0 ? 1 : -1;
+      if (bestD < 680 && Math.random() < dt * fireProb) this.fireSoldierWeapon(bot);
+      if (bestD < 420 && bestD > 150 && bot.grenades > 0 && Math.random() < dt * (this.botDifficulty === 'insane' ? 0.45 : 0.25)) {
+        this.throwGrenade(bot);
+      }
+    }
+
+    this.applySoldierMotion(bot, moveX, wantJet, blocks, dt);
   }
 
-  private stepBullets(dt: number, blocks: RectBlock[], allSoldiers: SoldierEntity[]): void {
+  private stepBullets(dt: number, m: MapDef, allSoldiers: SoldierEntity[]): void {
+    const destroyedSet = new Set<number>();
+    for (const c of this.crates) if (c.destroyed) destroyedSet.add(c.blockIdx);
+
     for (let i = this.bullets.length - 1; i >= 0; i--) {
       const b = this.bullets[i];
+      const prevX = b.x;
+      const prevY = b.y;
       const stepX = b.vx * dt;
       const stepY = b.vy * dt;
       b.x += stepX;
       b.y += stepY;
       b.distLeft -= Math.hypot(stepX, stepY);
+      if (b.rot !== undefined) b.rot += dt * 28;
 
       if (b.explosive) {
         this.particles.push({ x: b.x, y: b.y, vx: (Math.random() - 0.5) * 30, vy: (Math.random() - 0.5) * 30, size: 6, color: '#cbd5e1', life: 0, maxLife: 0.35, gravity: -20 });
       }
 
       let hitWall = b.distLeft <= 0;
+      let hitBlockIdx = -1;
       if (!hitWall) {
-        for (const blk of blocks) {
+        for (let bi = 0; bi < m.blocks.length; bi++) {
+          if (destroyedSet.has(bi)) continue;
+          const blk = m.blocks[bi];
           if (b.x > blk.x && b.x < blk.x + blk.w && b.y > blk.y && b.y < blk.y + blk.h) {
             hitWall = true;
+            hitBlockIdx = bi;
             break;
           }
         }
       }
 
       if (hitWall) {
+        // Damage destructible wooden AMMO crates!
+        if (hitBlockIdx >= 0 && m.blocks[hitBlockIdx].kind === 'crate' && b.isLocalAuth) {
+          this.damageCrate(hitBlockIdx, b.damage, m);
+        }
+        // Ripsaw Sawblade Ricochet Bounce Physics (up to 4 bounces!)
+        if (hitBlockIdx >= 0 && b.bouncesLeft && b.bouncesLeft > 0 && b.distLeft > 0) {
+          const blk = m.blocks[hitBlockIdx];
+          b.bouncesLeft -= 1;
+          b.bouncedCount = (b.bouncedCount || 0) + 1;
+          if (prevX <= blk.x || prevX >= blk.x + blk.w) {
+            b.vx = -b.vx;
+            b.x = prevX;
+          } else {
+            b.vy = -b.vy;
+            b.y = prevY;
+          }
+          this.spawnSparks(b.x, b.y, '#fef08a', 6);
+          if (b.ownerId === this.localPlayerId) this.audio.playRicochet();
+          continue;
+        }
         if (b.explosive) this.detonateExplosion(b.x, b.y, 155, b.damage, b.ownerId, 'RPG', b.isLocalAuth);
-        else this.spawnSparks(b.x, b.y, b.color, b.flame ? 2 : 4);
+        else this.spawnSparks(b.x, b.y, b.color, b.flame ? 2 : b.beam ? 8 : 4);
         this.bullets.splice(i, 1);
         continue;
       }
@@ -1232,7 +1644,7 @@ export class GameEngine {
       }
       if (hitSomething) { this.bullets.splice(i, 1); continue; }
 
-      // Check soldier hits!
+      // Check soldier hits (+ Headshot 1.65× Critical Detection!)
       for (const s of allSoldiers) {
         if (!s.alive || s.id === b.ownerId || s.id === 'showcase') continue;
         if (Math.abs(b.x - s.x) < HALF_W + 6 && Math.abs(b.y - (s.y - 4)) < HALF_H + 6) {
@@ -1240,8 +1652,11 @@ export class GameEngine {
             this.detonateExplosion(b.x, b.y, 155, b.damage, b.ownerId, 'RPG', b.isLocalAuth);
           } else if (b.isLocalAuth) {
             const owner = this.soldiers.get(b.ownerId) || null;
+            const isHeadshot = !b.flame && b.y < s.y - 11;
+            const finalDmg = isHeadshot ? Math.round(b.damage * 1.65) : b.damage;
             const spd = Math.hypot(b.vx, b.vy) || 1;
-            this.applyDamage(s, owner, b.damage, (b.vx / spd) * 140, (b.vy / spd) * 80 - 60, WEAPONS[b.weapon].shortName);
+            const srcTag = b.bouncedCount && b.bouncedCount > 0 ? `RICOCHET ${WEAPONS[b.weapon].shortName}` : WEAPONS[b.weapon].shortName;
+            this.applyDamage(s, owner, finalDmg, (b.vx / spd) * 140, (b.vy / spd) * 80 - 60, srcTag, isHeadshot);
           }
           this.bullets.splice(i, 1);
           break;
@@ -1442,6 +1857,25 @@ export class GameEngine {
       }
     };
     drawJaggedRidge(m.mountainFar, 0.12, 165, 130, 0.0026, false);
+
+    // Ambient Distant Military Transport Chopper crossing the horizon!
+    if (m.id !== 'catacombs') {
+      const chX = ((this.elapsed * 32) % (W + 320)) - 160;
+      const chY = H * 0.28 + Math.sin(this.elapsed * 1.4) * 8;
+      ctx.save();
+      ctx.translate(chX, chY);
+      ctx.fillStyle = 'rgba(20, 26, 30, 0.45)';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 22, 8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillRect(-38, -3, 20, 4); // tail boom
+      ctx.fillRect(-40, -10, 4, 10); // tail fin
+      const rotW = 28 + Math.sin(this.elapsed * 45) * 14;
+      ctx.fillRect(-rotW, -12, rotW * 2, 2); // spinning main rotor
+      ctx.fillRect(-2, -12, 4, 5);
+      ctx.restore();
+    }
+
     drawJaggedRidge(m.mountainNear, 0.24, 85, 90, 0.0038, true);
 
     // Subtle Valley Haze Blending Horizon
@@ -1530,8 +1964,11 @@ export class GameEngine {
       ctx.fillText(this.currentSponsor.tagline, bb.x + bb.w / 2, bb.y + 92, bb.w - 28);
     }
 
-    // 4. Hand-Inked Gritty Military Terrain (Rock Strata, Riveted Steel, Truss Catwalks & Stenciled Crates!)
-    for (const blk of m.blocks) {
+    // 4. Hand-Inked Gritty Military Terrain (Rock Strata, Riveted Steel, Truss Catwalks & Destructible Stenciled Crates!)
+    for (let bi = 0; bi < m.blocks.length; bi++) {
+      const blk = m.blocks[bi];
+      const crateState = blk.kind === 'crate' ? this.crates.find((c) => c.blockIdx === bi) : undefined;
+      if (crateState?.destroyed) continue;
       if (blk.kind === 'rock') {
         ctx.fillStyle = tex.rockPattern || m.rockFill;
         ctx.fillRect(blk.x, blk.y, blk.w, blk.h);
@@ -1628,10 +2065,66 @@ export class GameEngine {
           ctx.textAlign = 'center';
           ctx.fillText('AMMO', blk.x + blk.w / 2, blk.y + blk.h / 2 + 4);
         }
+        // Visible splinter cracks when crate takes damage!
+        if (crateState && crateState.hp < crateState.maxHp) {
+          ctx.strokeStyle = '#121519';
+          ctx.lineWidth = 2.4;
+          const cx = blk.x + blk.w / 2;
+          const cy = blk.y + blk.h / 2;
+          ctx.beginPath();
+          ctx.moveTo(cx - 18, cy - 22); ctx.lineTo(cx, cy - 4); ctx.lineTo(cx + 20, cy + 16);
+          if (crateState.hp < crateState.maxHp * 0.55) {
+            ctx.moveTo(cx + 16, cy - 20); ctx.lineTo(cx - 4, cy + 4); ctx.lineTo(cx - 22, cy + 18);
+          }
+          ctx.stroke();
+        }
         ctx.strokeStyle = '#121519';
         ctx.lineWidth = 3;
         ctx.strokeRect(blk.x, blk.y, blk.w, blk.h);
       }
+    }
+
+    // 4.3 Persistent Blast Scorch Decals
+    for (const sc of this.scorchMarks) {
+      const a = Math.max(0, 1 - sc.life / sc.maxLife) * 0.38;
+      ctx.fillStyle = `rgba(10, 12, 14, ${a.toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(sc.x, sc.y, sc.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 4.4 King of the Hill Glowing Tactical Capture Zone!
+    if (this.mode !== 'lobby' && this.gameMode === 'koth' && m.hillZones && m.hillZones.length > 0) {
+      const hz = m.hillZones[this.hillIndex % m.hillZones.length];
+      const zoneCol = this.hillContested ? '#ef4444' : this.hillHolderName ? '#22c55e' : '#fbbf24';
+      const pulse = 0.92 + Math.sin(this.elapsed * 5) * 0.08;
+      ctx.save();
+      ctx.fillStyle = zoneCol;
+      ctx.globalAlpha = 0.12;
+      ctx.beginPath();
+      ctx.arc(hz.x, hz.y, hz.r * pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 0.78;
+      ctx.strokeStyle = zoneCol;
+      ctx.lineWidth = 3;
+      ctx.setLineDash([14, 10]);
+      ctx.beginPath();
+      ctx.arc(hz.x, hz.y, hz.r, this.elapsed * 0.8, this.elapsed * 0.8 + Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+      ctx.font = '800 10.5px JetBrains Mono, monospace';
+      ctx.textAlign = 'center';
+      const lbl = this.hillContested ? '⚠ HILL CONTESTED!' : this.hillHolderName ? `👑 HELD BY ${this.hillHolderName}` : `👑 CAPTURE HILL (${Math.ceil(this.hillSwitchTimer)}s)`;
+      const lw = ctx.measureText(lbl).width + 16;
+      const ly = hz.y + hz.r + 14;
+      ctx.fillStyle = 'rgba(10, 14, 20, 0.88)';
+      ctx.beginPath();
+      ctx.roundRect(hz.x - lw / 2, ly - 12, lw, 18, 6);
+      ctx.fill();
+      ctx.fillStyle = zoneCol;
+      ctx.fillText(lbl, hz.x, ly);
+      ctx.restore();
     }
 
     // 4.5 Unique Map Features: Updraft Air-Vents, Molten Lava Pit & Paired Teleporter Gates!
@@ -1777,6 +2270,7 @@ export class GameEngine {
       // Subtle military tactical glow ring
       const glowCol =
         pk.kind === 'medkit' ? 'rgba(101, 163, 13, 0.24)' :
+        pk.kind === 'shield' ? 'rgba(56, 189, 248, 0.3)' :
         pk.kind === 'grenade' ? 'rgba(202, 154, 36, 0.24)' :
         'rgba(148, 163, 184, 0.22)';
       const rad = ctx.createRadialGradient(0, 0, 4, 0, 0, 26);
@@ -1800,6 +2294,20 @@ export class GameEngine {
         ctx.fillStyle = '#991b1b';
         ctx.fillRect(-3, -6.5, 6, 13);
         ctx.fillRect(-6.5, -3, 13, 6);
+      } else if (pk.kind === 'shield') {
+        // Tactical Kevlar Armor Shield Emblem
+        ctx.fillStyle = '#0284c7';
+        ctx.strokeStyle = '#121519';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(0, -13); ctx.lineTo(12, -8); ctx.lineTo(10, 5); ctx.lineTo(0, 14); ctx.lineTo(-10, 5); ctx.lineTo(-12, -8);
+        ctx.closePath();
+        ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#7dd3fc';
+        ctx.beginPath();
+        ctx.moveTo(0, -8); ctx.lineTo(6, -5); ctx.lineTo(5, 3); ctx.lineTo(0, 8); ctx.lineTo(-5, 3); ctx.lineTo(-6, -5);
+        ctx.closePath();
+        ctx.fill();
       } else if (pk.kind === 'grenade') {
         // Classic Olive Mk2/M67 Frag Grenade with Spoon Lever & Pin Ring
         ctx.fillStyle = '#475534';
@@ -1834,6 +2342,20 @@ export class GameEngine {
         ctx.fillText(WEAPONS[pk.weapon].shortName, 13, 21);
         ctx.fillStyle = '#e2e8f0';
         ctx.fillText(WEAPONS[pk.weapon].shortName, 12, 20);
+
+        // Floating [E] Pickup / Akimbo prompt when local soldier is nearby!
+        const me = this.mode !== 'lobby' ? this.soldiers.get(this.localPlayerId) : null;
+        if (me && me.alive && Math.hypot(me.x - pk.x, me.y - pk.y) < 75) {
+          const curW = me.weapons[me.activeSlot];
+          const isAkimbo = curW === pk.weapon && !!WEAPONS[pk.weapon].dualWieldable && !me.dualWield[me.activeSlot];
+          const prompt = isAkimbo ? `[E] DUAL ${WEAPONS[pk.weapon].shortName}!` : `[E] ${WEAPONS[pk.weapon].shortName}`;
+          ctx.fillStyle = 'rgba(12, 16, 22, 0.9)';
+          ctx.beginPath();
+          ctx.roundRect(-36, -34, 96, 17, 5);
+          ctx.fill();
+          ctx.fillStyle = '#fbbf24';
+          ctx.fillText(prompt, 12, -22);
+        }
       }
       ctx.restore();
     }
@@ -1854,6 +2376,10 @@ export class GameEngine {
         recoil: s.recoil,
         muzzleFlash: s.muzzleFlash,
         weapon: s.weapons[s.activeSlot],
+        dualWield: s.dualWield[s.activeSlot],
+        shield: s.shield,
+        team: s.team,
+        emoteText: s.emoteText,
         avatar: s.avatar,
         name: s.name,
         hp: s.hp,
@@ -1866,9 +2392,45 @@ export class GameEngine {
       });
     }
 
-    // 8. High-Velocity Tracer Rounds, Finned RPG Rockets & Live Frag Grenades
+    // 8. High-Velocity Tracer Rounds, Spinning Sawblades, Phaser Lasers, Rockets & Frag Grenades
     for (const b of this.bullets) {
-      if (b.explosive) {
+      if (b.bouncesLeft !== undefined && WEAPONS[b.weapon].bounces) {
+        // Spinning Toothed Steel Ripsaw Blade!
+        ctx.save();
+        ctx.translate(b.x, b.y);
+        ctx.rotate(b.rot || 0);
+        ctx.fillStyle = '#cbd5e1';
+        ctx.strokeStyle = '#121519';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        for (let t = 0; t < 16; t++) {
+          const a = (t / 16) * Math.PI * 2;
+          const r = t % 2 === 0 ? 10 : 6.5;
+          if (t === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+          else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+        }
+        ctx.closePath();
+        ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#ef4444';
+        ctx.beginPath();
+        ctx.arc(0, 0, 3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      } else if (b.beam) {
+        // High-Energy Glowing Cyan Phaser Laser Beam!
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.38)';
+        ctx.lineWidth = 9;
+        ctx.beginPath();
+        ctx.moveTo(b.x, b.y);
+        ctx.lineTo(b.x - b.vx * 0.045, b.y - b.vy * 0.045);
+        ctx.stroke();
+        ctx.strokeStyle = '#e0f2fe';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(b.x, b.y);
+        ctx.lineTo(b.x - b.vx * 0.04, b.y - b.vy * 0.04);
+        ctx.stroke();
+      } else if (b.explosive) {
         ctx.save();
         ctx.translate(b.x, b.y);
         ctx.rotate(Math.atan2(b.vy, b.vx));
@@ -2049,14 +2611,103 @@ export class GameEngine {
           ctx.fill();
         }
       }
-      // Soldiers radar blips
+      // Soldiers radar blips + KOTH Hill radar beacon
+      if (this.gameMode === 'koth' && m.hillZones && m.hillZones.length > 0) {
+        const hz = m.hillZones[this.hillIndex % m.hillZones.length];
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(rx + hz.x * sxMap, ry + hz.y * syMap, Math.max(5, hz.r * sxMap), 0, Math.PI * 2);
+        ctx.stroke();
+      }
       for (const s of this.soldiers.values()) {
         if (!s.alive) continue;
-        ctx.fillStyle = s.isLocal ? '#4ade80' : '#ef4444';
+        ctx.fillStyle = s.isLocal ? '#4ade80' : s.team === 'alpha' ? '#60a5fa' : '#ef4444';
         ctx.beginPath();
         ctx.arc(rx + s.x * sxMap, ry + s.y * syMap, s.isLocal ? 3.2 : 2.3, 0, Math.PI * 2);
         ctx.fill();
       }
+      ctx.restore();
+    }
+
+    // 9.9 Hold [TAB] Tactical Live Scoreboard Overlay & [H] Controls Guide!
+    if (this.mode !== 'lobby' && this.showScoreboard) {
+      const sorted = Array.from(this.soldiers.values()).sort((a, b) =>
+        this.gameMode === 'koth' ? b.hillScore - a.hillScore || b.kills - a.kills : b.kills - a.kills || a.deaths - b.deaths
+      );
+      const sw = Math.min(580, W - 40);
+      const sh = 94 + sorted.length * 32;
+      const bx = (W - sw) / 2;
+      const by = (H - sh) / 2;
+      ctx.save();
+      ctx.fillStyle = 'rgba(10, 14, 20, 0.92)';
+      ctx.strokeStyle = 'rgba(251, 191, 36, 0.45)';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, sw, sh, 16);
+      ctx.fill(); ctx.stroke();
+
+      ctx.font = '800 12.5px Syne, sans-serif';
+      ctx.fillStyle = '#fbbf24';
+      ctx.textAlign = 'left';
+      ctx.fillText(`SCOREBOARD · ${m.name}`, bx + 20, by + 30);
+      const acc = this.localShotsFired > 0 ? Math.round((this.localShotsHit / this.localShotsFired) * 100) : 0;
+      ctx.font = '700 11px JetBrains Mono, monospace';
+      ctx.fillStyle = '#94a3b8';
+      ctx.textAlign = 'right';
+      ctx.fillText(`ACCURACY ${acc}%`, bx + sw - 20, by + 30);
+
+      ctx.fillStyle = '#64748b';
+      ctx.textAlign = 'left';
+      ctx.fillText('SOLDIER', bx + 20, by + 56);
+      ctx.textAlign = 'right';
+      ctx.fillText('KILLS   DEATHS   HS   STREAK', bx + sw - 20, by + 56);
+
+      sorted.forEach((s, idx) => {
+        const ry = by + 84 + idx * 32;
+        if (s.isLocal) {
+          ctx.fillStyle = 'rgba(132, 204, 22, 0.16)';
+          ctx.fillRect(bx + 12, ry - 18, sw - 24, 26);
+        }
+        ctx.fillStyle = s.isLocal ? '#bef264' : '#e2e8f0';
+        ctx.textAlign = 'left';
+        ctx.fillText(`#${idx + 1}  ${s.name}`, bx + 20, ry);
+        ctx.textAlign = 'right';
+        ctx.fillText(
+          `${String(s.kills).padStart(3)}      ${String(s.deaths).padStart(3)}    ${String(s.headshots).padStart(2)}      ${String(s.bestStreak).padStart(2)}`,
+          bx + sw - 20,
+          ry
+        );
+      });
+      ctx.restore();
+    }
+
+    if (this.mode !== 'lobby' && this.showHelpOverlay) {
+      const hw = 320;
+      const hh = 176;
+      const hx = W - hw - 18;
+      const hy = H - hh - 92;
+      ctx.save();
+      ctx.fillStyle = 'rgba(10, 14, 20, 0.9)';
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(hx, hy, hw, hh, 12);
+      ctx.fill(); ctx.stroke();
+      ctx.font = '800 11px JetBrains Mono, monospace';
+      ctx.fillStyle = '#fbbf24';
+      ctx.textAlign = 'left';
+      ctx.fillText('TACTICAL CONTROLS [H TO HIDE]', hx + 14, hy + 24);
+      ctx.fillStyle = '#cbd5e1';
+      const lines = [
+        'A / D ............ Move    W / SPACE .. Jetpack',
+        'LMB .............. Shoot   RMB / G .... Frag',
+        'Q / Wheel ........ Swap    R .......... Reload',
+        'E ................ Pickup / Akimbo Dual-Wield',
+        'F ................ Melee   TAB ........ Score',
+        '1 / 2 / 3 / 4 .... Quick-Chat Taunt Bubbles',
+      ];
+      lines.forEach((ln, idx) => ctx.fillText(ln, hx + 14, hy + 48 + idx * 20));
       ctx.restore();
     }
 
@@ -2315,7 +2966,13 @@ export class GameEngine {
     const mapBadge = document.getElementById('hud-map-pill');
     if (mapBadge) {
       const m = MAPS[this.currentMapId];
-      mapBadge.textContent = `${m.icon} ${m.name} · ${m.gimmickTag}`;
+      if (this.gameMode === 'tdm') {
+        mapBadge.textContent = `🔵 ALPHA ${this.teamAlphaScore} — ${this.teamBravoScore} BRAVO 🔴 · ${m.gimmickTag}`;
+      } else if (this.gameMode === 'koth') {
+        mapBadge.textContent = `👑 KING OF THE HILL · ${m.icon} ${m.name}`;
+      } else {
+        mapBadge.textContent = `${m.icon} ${m.name} · ${m.gimmickTag}`;
+      }
     }
     if (this.elPerf) {
       this.elPerf.textContent = `${this.currentFps} FPS · ${this.net.connected ? `${this.net.pingMs} ms` : 'SOLO'}`;
@@ -2326,15 +2983,16 @@ export class GameEngine {
       this.elTimer.classList.toggle('urgent', s <= 15);
     }
     if (this.elLeaderboard) {
-      const sorted = Array.from(this.soldiers.values()).sort((a, b) => b.kills - a.kills || a.deaths - b.deaths);
+      const scoreVal = (s: SoldierEntity) => (this.gameMode === 'koth' ? s.hillScore : s.kills);
+      const sorted = Array.from(this.soldiers.values()).sort((a, b) => scoreVal(b) - scoreVal(a) || b.kills - a.kills || a.deaths - b.deaths);
       const top5 = sorted.slice(0, 5);
       const myIdx = sorted.findIndex((s) => s.isLocal);
       const renderRow = (s: SoldierEntity, i: number, extraStyle = '') => `
           <div class="lb-row ${s.isLocal ? 'is-me' : ''}"${extraStyle ? ` style="${extraStyle}"` : ''}>
             <span class="lb-rank">${s.id === this.leaderId ? '👑' : `#${i + 1}`}</span>
-            <span class="lb-dot" style="background:${s.avatar.suitColor}"></span>
+            <span class="lb-dot" style="background:${s.team === 'alpha' ? '#60a5fa' : s.team === 'bravo' ? '#ef4444' : s.avatar.suitColor}"></span>
             <span class="lb-name">${s.name}</span>
-            <span class="lb-ko">${s.kills}</span>
+            <span class="lb-ko">${scoreVal(s)}</span>
           </div>`;
       let html = top5.map((s, i) => renderRow(s, i)).join('');
       if (myIdx >= 5) {
@@ -2352,14 +3010,15 @@ export class GameEngine {
       this.elHpFill.style.width = `${hpPct}%`;
       this.elHpFill.style.background = hpPct > 50 ? '#22c55e' : hpPct > 25 ? '#fbbf24' : '#ef4444';
     }
-    if (this.elHpVal) this.elHpVal.textContent = `${Math.ceil(me.hp)}`;
+    if (this.elHpVal) this.elHpVal.textContent = me.shield > 0 ? `${Math.ceil(me.hp)} +${Math.ceil(me.shield)}🛡` : `${Math.ceil(me.hp)}`;
     if (this.elJetFill) this.elJetFill.style.width = `${Math.round(me.jetFuel)}%`;
 
     const wCur = WEAPONS[me.weapons[me.activeSlot]];
     const wAlt = WEAPONS[me.weapons[me.activeSlot === 0 ? 1 : 0]];
-    if (this.elWeaponName) this.elWeaponName.textContent = wCur.name;
+    const isDual = me.dualWield[me.activeSlot];
+    if (this.elWeaponName) this.elWeaponName.textContent = isDual ? `DUAL ${wCur.name}` : wCur.name;
     if (this.elAmmoVal) {
-      this.elAmmoVal.textContent = me.reloadTimer > 0 ? 'RELOADING...' : `${me.ammo[me.activeSlot]} / ${wCur.magSize}`;
+      this.elAmmoVal.textContent = me.reloadTimer > 0 ? 'RELOADING...' : `${me.ammo[me.activeSlot]} / ${this.getEffectiveMag(me, me.activeSlot)}`;
     }
     if (this.elAltWeapon) this.elAltWeapon.textContent = `[Q] ${wAlt.shortName}`;
     if (this.elGrenadeCount) this.elGrenadeCount.textContent = `💣 ×${me.grenades}`;

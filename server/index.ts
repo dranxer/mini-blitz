@@ -323,6 +323,9 @@ wss.on('connection', (ws) => {
       broadcastRoom(room, { type: 'shot_fired', shooterId: client.id, weapon: msg.weapon, x: msg.x, y: msg.y, angle: msg.angle }, client.id);
     } else if (msg.type === 'throw_grenade') {
       broadcastRoom(room, { type: 'grenade_thrown', throwerId: client.id, x: msg.x, y: msg.y, vx: msg.vx, vy: msg.vy }, client.id);
+    } else if (msg.type === 'emote') {
+      const safeText = String(msg.text || '').trim().slice(0, 24);
+      if (safeText) broadcastRoom(room, { type: 'player_emote', playerId: client.id, text: safeText }, client.id);
     } else if (msg.type === 'hit_soldier') {
       const target = room.players.get(msg.targetId);
       if (!target || !target.alive) return;

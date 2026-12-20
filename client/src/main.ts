@@ -1,6 +1,8 @@
 import {
+  BotDifficulty,
   COSMETIC_CATALOG,
   DEFAULT_AVATAR,
+  GameMode,
   MAPS,
   MAP_LIST,
   MapId,
@@ -295,6 +297,22 @@ function switchTab(tab: string): void {
 
 document.querySelectorAll('.nav-tab').forEach((btn) => btn.addEventListener('click', () => switchTab((btn as HTMLElement).dataset.tab!)));
 document.getElementById('btn-quick-map')!.addEventListener('click', () => switchTab('maps'));
+
+document.querySelectorAll('.mode-pill').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const mode = (btn as HTMLElement).dataset.mode as GameMode;
+    document.querySelectorAll('.mode-pill').forEach((b) => b.classList.toggle('active', b === btn));
+    engine.setGameMode(mode);
+  });
+});
+
+document.querySelectorAll('.diff-pill').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const diff = (btn as HTMLElement).dataset.diff as BotDifficulty;
+    document.querySelectorAll('.diff-pill').forEach((b) => b.classList.toggle('active', b === btn));
+    engine.setBotDifficulty(diff);
+  });
+});
 
 document.querySelectorAll('.modal-close').forEach((btn) => {
   btn.addEventListener('click', () => document.getElementById((btn as HTMLElement).dataset.close!)!.classList.add('hidden'));

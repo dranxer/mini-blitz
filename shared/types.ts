@@ -1,7 +1,27 @@
-export type WeaponId = 'pistol' | 'uzi' | 'rifle' | 'shotgun' | 'sniper' | 'rpg' | 'flamethrower';
+export type WeaponId =
+  | 'pistol'
+  | 'uzi'
+  | 'rifle'
+  | 'shotgun'
+  | 'sniper'
+  | 'rpg'
+  | 'flamethrower'
+  | 'sawgun'
+  | 'laser'
+  | 'minigun';
 export type HatId = 'helmet' | 'beret' | 'nvg' | 'bandana' | 'cyber' | 'skull' | 'crown';
 export type JetpackSkinId = 'standard' | 'gold' | 'plasma';
 export type MapId = 'outpost' | 'hightower' | 'catacombs' | 'subzero' | 'boneyard';
+export type GameMode = 'ffa' | 'tdm' | 'koth';
+export type BotDifficulty = 'recruit' | 'veteran' | 'insane';
+export type TeamId = 'none' | 'alpha' | 'bravo';
+
+export const QUICK_EMOTES = [
+  { key: '1', text: 'NICE SHOT!' },
+  { key: '2', text: 'INCOMING!' },
+  { key: '3', text: 'HAHAHA!' },
+  { key: '4', text: 'GG SQUAD!' },
+];
 
 export interface SoldierAvatar {
   suitColor: string;
@@ -69,6 +89,10 @@ export interface WeaponDef {
   explosive?: boolean;
   flame?: boolean;
   laserSight?: boolean;
+  beam?: boolean;
+  bounces?: number;
+  dualWieldable?: boolean;
+  selfKnockback?: number;
   zoomOut?: number;
 }
 
@@ -76,44 +100,64 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
   pistol: {
     id: 'pistol', name: 'M9 TACTICAL', shortName: 'M9',
     damage: 18, fireRateMs: 240, speed: 980, spread: 0.04, pellets: 1,
-    magSize: 12, reloadMs: 1000, recoil: 4, range: 650, color: '#fde047', length: 22,
+    magSize: 12, reloadMs: 950, recoil: 4, range: 650, color: '#fde047', length: 22,
+    dualWieldable: true,
   },
   uzi: {
     id: 'uzi', name: 'MICRO UZI', shortName: 'UZI',
     damage: 11, fireRateMs: 78, speed: 1050, spread: 0.11, pellets: 1,
-    magSize: 32, reloadMs: 1350, recoil: 3.5, range: 600, color: '#fbbf24', length: 24,
+    magSize: 32, reloadMs: 1300, recoil: 3.5, range: 600, color: '#fbbf24', length: 24,
+    dualWieldable: true,
   },
   rifle: {
     id: 'rifle', name: 'M4A1 CARBINE', shortName: 'M4A1',
     damage: 19, fireRateMs: 115, speed: 1220, spread: 0.045, pellets: 1,
-    magSize: 28, reloadMs: 1500, recoil: 5, range: 850, color: '#fef08a', length: 34,
+    magSize: 28, reloadMs: 1450, recoil: 5, range: 850, color: '#fef08a', length: 34,
   },
   shotgun: {
     id: 'shotgun', name: 'COMBAT PUMP', shortName: 'SHOTGUN',
     damage: 15, fireRateMs: 650, speed: 940, spread: 0.24, pellets: 6,
-    magSize: 6, reloadMs: 1650, recoil: 11, range: 430, color: '#fb923c', length: 32,
+    magSize: 6, reloadMs: 1600, recoil: 11, range: 430, color: '#fb923c', length: 32,
   },
   sniper: {
     id: 'sniper', name: 'AWP SNIPER', shortName: 'SNIPER',
-    damage: 86, fireRateMs: 1100, speed: 1850, spread: 0.005, pellets: 1,
-    magSize: 5, reloadMs: 1850, recoil: 14, range: 1400, color: '#f43f5e', length: 44,
-    laserSight: true, zoomOut: 0.84,
+    damage: 86, fireRateMs: 1050, speed: 1900, spread: 0.004, pellets: 1,
+    magSize: 5, reloadMs: 1800, recoil: 14, range: 1450, color: '#f43f5e', length: 44,
+    laserSight: true, zoomOut: 0.82,
   },
   rpg: {
     id: 'rpg', name: 'ROCKET LAUNCHER', shortName: 'RPG',
-    damage: 92, fireRateMs: 1400, speed: 620, spread: 0.02, pellets: 1,
-    magSize: 3, reloadMs: 2100, recoil: 16, range: 1100, color: '#ef4444', length: 40,
+    damage: 92, fireRateMs: 1380, speed: 640, spread: 0.02, pellets: 1,
+    magSize: 3, reloadMs: 2050, recoil: 16, range: 1100, color: '#ef4444', length: 40,
     explosive: true,
   },
   flamethrower: {
     id: 'flamethrower', name: 'PYRO FLAMER', shortName: 'FLAMER',
-    damage: 10, fireRateMs: 55, speed: 460, spread: 0.2, pellets: 2,
-    magSize: 45, reloadMs: 1700, recoil: 1.5, range: 300, color: '#f97316', length: 34,
+    damage: 11, fireRateMs: 55, speed: 460, spread: 0.2, pellets: 2,
+    magSize: 45, reloadMs: 1650, recoil: 1.5, range: 310, color: '#f97316', length: 34,
     flame: true,
+  },
+  sawgun: {
+    id: 'sawgun', name: 'RIPSAW LAUNCHER', shortName: 'SAWGUN',
+    damage: 48, fireRateMs: 420, speed: 780, spread: 0.03, pellets: 1,
+    magSize: 8, reloadMs: 1700, recoil: 8, range: 1300, color: '#e2e8f0', length: 34,
+    bounces: 4,
+  },
+  laser: {
+    id: 'laser', name: 'PHASER LASER', shortName: 'LASER',
+    damage: 34, fireRateMs: 270, speed: 2600, spread: 0.01, pellets: 1,
+    magSize: 16, reloadMs: 1550, recoil: 4.5, range: 1050, color: '#38bdf8', length: 36,
+    beam: true,
+  },
+  minigun: {
+    id: 'minigun', name: 'M134 VULCAN', shortName: 'MINIGUN',
+    damage: 12, fireRateMs: 56, speed: 1280, spread: 0.12, pellets: 1,
+    magSize: 60, reloadMs: 2300, recoil: 4, range: 860, color: '#fde047', length: 40,
+    selfKnockback: 42,
   },
 };
 
-export const PICKUP_WEAPONS: WeaponId[] = ['uzi', 'rifle', 'shotgun', 'sniper', 'rpg', 'flamethrower'];
+export const PICKUP_WEAPONS: WeaponId[] = ['uzi', 'rifle', 'shotgun', 'sniper', 'rpg', 'flamethrower', 'sawgun', 'laser', 'minigun'];
 
 export interface RectBlock {
   x: number;
@@ -127,7 +171,7 @@ export interface PickupSpawn {
   id: string;
   x: number;
   y: number;
-  kind: 'weapon' | 'medkit' | 'grenade';
+  kind: 'weapon' | 'medkit' | 'grenade' | 'shield';
   fixedWeapon?: WeaponId;
 }
 
@@ -190,6 +234,7 @@ export interface MapDef {
   jumpPads?: JumpPad[];
   hazards?: HazardZone[];
   portals?: PortalGate[];
+  hillZones?: Array<{ x: number; y: number; r: number }>;
   blocks: RectBlock[];
   pickups: PickupSpawn[];
   barrels: BarrelSpawn[];
@@ -219,6 +264,12 @@ export const MAPS: Record<MapId, MapDef> = {
     jumpPads: [
       { x: 525, y: 1206, w: 92, vy: -760 },
       { x: 1785, y: 1206, w: 92, vy: -760 },
+    ],
+    hillZones: [
+      { x: 1200, y: 860, r: 105 },
+      { x: 1200, y: 585, r: 95 },
+      { x: 720, y: 505, r: 90 },
+      { x: 1680, y: 505, r: 90 },
     ],
     blocks: [
       // Outer World Borders (thick & impossible to clip!)
@@ -259,10 +310,12 @@ export const MAPS: Record<MapId, MapDef> = {
       { id: 'op-5', x: 2160, y: 455, kind: 'weapon', fixedWeapon: 'rifle' },
       { id: 'op-6', x: 260, y: 795, kind: 'grenade' },
       { id: 'op-7', x: 2140, y: 795, kind: 'grenade' },
-      { id: 'op-8', x: 720, y: 515, kind: 'weapon', fixedWeapon: 'shotgun' },
+      { id: 'op-8', x: 720, y: 515, kind: 'weapon', fixedWeapon: 'sawgun' },
       { id: 'op-9', x: 1680, y: 515, kind: 'weapon', fixedWeapon: 'uzi' },
-      { id: 'op-10', x: 1020, y: 1175, kind: 'weapon', fixedWeapon: 'flamethrower' },
+      { id: 'op-10', x: 1020, y: 1175, kind: 'weapon', fixedWeapon: 'minigun' },
       { id: 'op-11', x: 1380, y: 1175, kind: 'medkit' },
+      { id: 'op-12', x: 790, y: 275, kind: 'shield' },
+      { id: 'op-13', x: 1610, y: 275, kind: 'weapon', fixedWeapon: 'laser' },
     ],
     barrels: [
       { id: 'ob-1', x: 930, y: 885 },
@@ -303,6 +356,11 @@ export const MAPS: Record<MapId, MapDef> = {
       { x: 120, y: 1406, w: 96, vy: -840 },
       { x: 1984, y: 1406, w: 96, vy: -840 },
     ],
+    hillZones: [
+      { x: 1100, y: 765, r: 105 },
+      { x: 1100, y: 465, r: 95 },
+      { x: 1100, y: 1065, r: 105 },
+    ],
     blocks: [
       { x: 0, y: 0, w: 2200, h: 60, kind: 'rock' },
       { x: 0, y: 1420, w: 2200, h: 80, kind: 'rock' },
@@ -329,10 +387,10 @@ export const MAPS: Record<MapId, MapDef> = {
       { id: 'ht-3', x: 1100, y: 775, kind: 'medkit' },
       { id: 'ht-4', x: 480, y: 635, kind: 'weapon', fixedWeapon: 'rifle' },
       { id: 'ht-5', x: 1720, y: 635, kind: 'weapon', fixedWeapon: 'rifle' },
-      { id: 'ht-6', x: 400, y: 995, kind: 'weapon', fixedWeapon: 'shotgun' },
-      { id: 'ht-7', x: 1800, y: 995, kind: 'weapon', fixedWeapon: 'uzi' },
+      { id: 'ht-6', x: 400, y: 995, kind: 'weapon', fixedWeapon: 'laser' },
+      { id: 'ht-7', x: 1800, y: 995, kind: 'weapon', fixedWeapon: 'minigun' },
       { id: 'ht-8', x: 1100, y: 1075, kind: 'grenade' },
-      { id: 'ht-9', x: 390, y: 315, kind: 'medkit' },
+      { id: 'ht-9', x: 390, y: 315, kind: 'shield' },
       { id: 'ht-10', x: 1810, y: 315, kind: 'grenade' },
     ],
     barrels: [
@@ -369,6 +427,12 @@ export const MAPS: Record<MapId, MapDef> = {
     hazards: [
       { x: 800, y: 1094, w: 600, h: 28, kind: 'lava', dps: 34 },
     ],
+    hillZones: [
+      { x: 1100, y: 660, r: 110 },
+      { x: 1100, y: 300, r: 95 },
+      { x: 260, y: 720, r: 90 },
+      { x: 1940, y: 720, r: 90 },
+    ],
     blocks: [
       { x: 0, y: 0, w: 2200, h: 70, kind: 'rock' },
       { x: 0, y: 1120, w: 2200, h: 80, kind: 'rock' },
@@ -391,12 +455,12 @@ export const MAPS: Record<MapId, MapDef> = {
     pickups: [
       { id: 'cc-1', x: 1100, y: 315, kind: 'weapon', fixedWeapon: 'rpg' },
       { id: 'cc-2', x: 1100, y: 675, kind: 'weapon', fixedWeapon: 'flamethrower' },
-      { id: 'cc-3', x: 860, y: 675, kind: 'weapon', fixedWeapon: 'shotgun' },
-      { id: 'cc-4', x: 1340, y: 675, kind: 'weapon', fixedWeapon: 'uzi' },
+      { id: 'cc-3', x: 860, y: 675, kind: 'weapon', fixedWeapon: 'sawgun' },
+      { id: 'cc-4', x: 1340, y: 675, kind: 'weapon', fixedWeapon: 'shotgun' },
       { id: 'cc-5', x: 260, y: 375, kind: 'weapon', fixedWeapon: 'rifle' },
-      { id: 'cc-6', x: 1940, y: 375, kind: 'weapon', fixedWeapon: 'rifle' },
+      { id: 'cc-6', x: 1940, y: 375, kind: 'weapon', fixedWeapon: 'minigun' },
       { id: 'cc-7', x: 260, y: 735, kind: 'medkit' },
-      { id: 'cc-8', x: 1940, y: 735, kind: 'medkit' },
+      { id: 'cc-8', x: 1940, y: 735, kind: 'shield' },
       { id: 'cc-9', x: 1100, y: 915, kind: 'grenade' },
     ],
     barrels: [
@@ -433,6 +497,11 @@ export const MAPS: Record<MapId, MapDef> = {
     rockTop: '#a8c6d8',
     frictionScale: 0.16,
     weather: 'snow',
+    hillZones: [
+      { x: 1150, y: 860, r: 110 },
+      { x: 1150, y: 540, r: 100 },
+      { x: 1150, y: 255, r: 90 },
+    ],
     blocks: [
       { x: 0, y: 0, w: 2300, h: 60, kind: 'rock' },
       { x: 0, y: 1180, w: 2300, h: 80, kind: 'rock' },
@@ -462,10 +531,10 @@ export const MAPS: Record<MapId, MapDef> = {
       { id: 'sz-3', x: 1150, y: 875, kind: 'medkit' },
       { id: 'sz-4', x: 260, y: 345, kind: 'weapon', fixedWeapon: 'rpg' },
       { id: 'sz-5', x: 2040, y: 345, kind: 'weapon', fixedWeapon: 'rpg' },
-      { id: 'sz-6', x: 280, y: 715, kind: 'weapon', fixedWeapon: 'shotgun' },
-      { id: 'sz-7', x: 2020, y: 715, kind: 'weapon', fixedWeapon: 'uzi' },
-      { id: 'sz-8', x: 960, y: 1135, kind: 'weapon', fixedWeapon: 'rifle' },
-      { id: 'sz-9', x: 1340, y: 1135, kind: 'grenade' },
+      { id: 'sz-6', x: 280, y: 715, kind: 'weapon', fixedWeapon: 'laser' },
+      { id: 'sz-7', x: 2020, y: 715, kind: 'weapon', fixedWeapon: 'sawgun' },
+      { id: 'sz-8', x: 960, y: 1135, kind: 'weapon', fixedWeapon: 'minigun' },
+      { id: 'sz-9', x: 1340, y: 1135, kind: 'shield' },
     ],
     barrels: [
       { id: 'sb-1', x: 820, y: 885 },
@@ -498,6 +567,12 @@ export const MAPS: Record<MapId, MapDef> = {
     rockFill: '#5c4732',
     rockTop: '#8f724d',
     weather: 'sand',
+    hillZones: [
+      { x: 1200, y: 780, r: 110 },
+      { x: 1200, y: 485, r: 100 },
+      { x: 630, y: 635, r: 90 },
+      { x: 1770, y: 635, r: 90 },
+    ],
     portals: [
       { id: 'p-a1', x: 220, y: 1145, targetX: 2150, targetY: 365, color: '#38bdf8', label: 'WARP α' },
       { id: 'p-a2', x: 2180, y: 385, targetX: 250, targetY: 1135, color: '#38bdf8', label: 'WARP α' },
@@ -530,12 +605,12 @@ export const MAPS: Record<MapId, MapDef> = {
     pickups: [
       { id: 'by-1', x: 1200, y: 495, kind: 'weapon', fixedWeapon: 'sniper' },
       { id: 'by-2', x: 1200, y: 795, kind: 'weapon', fixedWeapon: 'rpg' },
-      { id: 'by-3', x: 630, y: 645, kind: 'weapon', fixedWeapon: 'shotgun' },
-      { id: 'by-4', x: 1770, y: 645, kind: 'weapon', fixedWeapon: 'uzi' },
-      { id: 'by-5', x: 350, y: 395, kind: 'weapon', fixedWeapon: 'rifle' },
+      { id: 'by-3', x: 630, y: 645, kind: 'weapon', fixedWeapon: 'sawgun' },
+      { id: 'by-4', x: 1770, y: 645, kind: 'weapon', fixedWeapon: 'minigun' },
+      { id: 'by-5', x: 350, y: 395, kind: 'weapon', fixedWeapon: 'laser' },
       { id: 'by-6', x: 2050, y: 395, kind: 'weapon', fixedWeapon: 'rifle' },
       { id: 'by-7', x: 1060, y: 1155, kind: 'medkit' },
-      { id: 'by-8', x: 1340, y: 1155, kind: 'medkit' },
+      { id: 'by-8', x: 1340, y: 1155, kind: 'shield' },
       { id: 'by-9', x: 1200, y: 1155, kind: 'grenade' },
     ],
     barrels: [
@@ -615,6 +690,7 @@ export type ClientToServerMsg =
   | { type: 'shoot'; weapon: WeaponId; x: number; y: number; angle: number }
   | { type: 'throw_grenade'; x: number; y: number; vx: number; vy: number }
   | { type: 'hit_soldier'; targetId: string; damage: number; kbX: number; kbY: number; source: string }
+  | { type: 'emote'; text: string }
   | { type: 'request_rematch' };
 
 export type ServerToClientMsg =
@@ -633,4 +709,5 @@ export type ServerToClientMsg =
   | { type: 'soldier_respawned'; playerId: string; x: number; y: number; hp: number }
   | { type: 'timer_sync'; timeRemaining: number }
   | { type: 'match_over'; standings: Array<{ id: string; name: string; suitColor: string; kills: number; deaths: number }> }
+  | { type: 'player_emote'; playerId: string; text: string }
   | { type: 'match_restarted'; timeRemaining: number };

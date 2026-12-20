@@ -83,6 +83,15 @@ export class AudioEngine {
     } else if (weapon === 'rpg') {
       this.tone(240, 80, 0.28, 'sawtooth', 0.25);
       this.noise(0.26, 0.22, 200, 1600);
+    } else if (weapon === 'sawgun') {
+      this.tone(880, 420, 0.14, 'sawtooth', 0.22);
+      this.tone(620, 960, 0.08, 'square', 0.12, 0.03);
+    } else if (weapon === 'laser') {
+      this.tone(1420, 320, 0.14, 'sine', 0.24);
+      this.tone(980, 190, 0.12, 'sawtooth', 0.12);
+    } else if (weapon === 'minigun') {
+      this.tone(280 + Math.random() * 55, 95, 0.045, 'sawtooth', 0.16);
+      this.noise(0.04, 0.16, 450, 3400);
     } else {
       this.noise(0.08, 0.14, 300, 1400);
     }
@@ -95,6 +104,25 @@ export class AudioEngine {
 
   playHit(): void {
     this.tone(680, 340, 0.055, 'triangle', 0.18);
+  }
+
+  playHeadshot(): void {
+    this.tone(1480, 1960, 0.06, 'sine', 0.26);
+    this.tone(980, 1320, 0.08, 'triangle', 0.22, 0.03);
+  }
+
+  playRicochet(): void {
+    this.tone(1250 + Math.random() * 250, 620, 0.09, 'sine', 0.16);
+  }
+
+  playCrateBreak(): void {
+    this.tone(190, 65, 0.14, 'sawtooth', 0.24);
+    this.noise(0.16, 0.26, 180, 1900);
+  }
+
+  playStreak(tier: number): void {
+    const notes = tier >= 5 ? [523, 659, 784, 1046, 1318] : tier >= 3 ? [440, 554, 659, 880] : [440, 587, 740];
+    notes.forEach((f, idx) => this.tone(f, f * 1.02, 0.14, 'triangle', 0.22, idx * 0.065));
   }
 
   playReload(): void {
