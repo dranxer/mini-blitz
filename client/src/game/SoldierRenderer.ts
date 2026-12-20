@@ -1,4 +1,4 @@
-import { SoldierAvatar, TeamId, WEAPONS, WeaponId } from '@shared/types';
+import { HatId, SoldierAvatar, TeamId, WEAPONS, WeaponId } from '@shared/types';
 
 export interface DrawSoldierParams {
   x: number;
@@ -395,35 +395,55 @@ export function drawSoldier(ctx: CanvasRenderingContext2D, p: DrawSoldierParams)
     ctx.fill();
   }
 
-  // 3. Articulated Tactical Legs, Knee Pads & Combat Boots
+  // 3. True Articulated Thigh + Knee + Shin + Angled Combat Boots (dangling/trailing in jetpack flight!)
   const speedAbs = Math.abs(p.vx);
-  const runSwing = p.grounded && speedAbs > 20 ? Math.sin(p.elapsed * 16) * 8.5 : p.grounded ? 0 : 4.5;
-  const drawLeg = (ox: number, swing: number, isBack: boolean) => {
-    const lx = ox - 4 + swing * 0.42;
-    const ly = 7 + crouchOffset * 0.5;
-    const lh = 13.5 - crouchOffset * 0.5;
+  const runPhase = p.elapsed * 16;
+  const airTrail = p.grounded ? 0 : Math.max(-0.55, Math.min(0.6, -(p.vx * p.facing) * 0.0014 - 0.18));
+  const drawLeg = (ox: number, phaseOffset: number, isBack: boolean) => {
+    const hipX = ox;
+    const hipY = 7 + crouchOffset * 0.45;
+    const swingAngle = p.grounded && speedAbs > 18
+      ? Math.sin(runPhase + phaseOffset) * 0.58
+      : p.grounded
+        ? (isBack ? -0.08 : 0.08)
+        : airTrail + (isBack ? -0.18 : 0.16);
+    const kneeBend = p.grounded && speedAbs > 18
+      ? Math.max(0, -Math.cos(runPhase + phaseOffset) * 0.42)
+      : p.grounded ? 0.06 : 0.34;
+
+    ctx.save();
+    ctx.translate(hipX, hipY);
+    ctx.rotate(swingAngle);
 
     ctx.fillStyle = isBack ? p.avatar.vestColor : p.avatar.suitColor;
     ctx.strokeStyle = INK;
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 1.9;
+    // Upper thigh
     ctx.beginPath();
-    ctx.roundRect(lx, ly, 8.2, lh, 2.5);
+    ctx.roundRect(-3.8, -1, 7.6, 8.5 - crouchOffset * 0.25, 2.4);
     ctx.fill(); ctx.stroke();
 
+    // Knee hinge + Kevlar pad + lower shin + combat boot
+    ctx.translate(0, 6.8 - crouchOffset * 0.25);
+    ctx.rotate(kneeBend);
+    ctx.beginPath();
+    ctx.roundRect(-3.4, -1, 6.8, 7.5 - crouchOffset * 0.2, 2);
+    ctx.fill(); ctx.stroke();
     // Strapped Kevlar Knee Pad
-    ctx.fillStyle = '#1f2429';
-    ctx.fillRect(lx + 1, ly + 4, 6.8, 4.2);
+    ctx.fillStyle = '#1d2228';
+    ctx.fillRect(-3.2, -1.5, 6.8, 3.8);
 
-    // Heavy Leather Combat Boot with Sole
-    ctx.fillStyle = '#1b1f24';
+    // Heavy Treaded Leather Combat Boot
+    ctx.fillStyle = '#181c20';
     ctx.beginPath();
-    ctx.roundRect(lx - 0.5, 17.5, 12, 6.2, 2.2);
+    ctx.roundRect(-3.8, 5, 11.4, 5.8, 2);
     ctx.fill(); ctx.stroke();
-    ctx.fillStyle = '#333b44';
-    ctx.fillRect(lx + 1, 18.5, 5, 1.8);
+    ctx.fillStyle = '#38414a';
+    ctx.fillRect(-2, 6, 4.5, 1.6);
+    ctx.restore();
   };
-  drawLeg(-5, -runSwing, true);
-  drawLeg(4.5, runSwing, false);
+  drawLeg(-4.2, Math.PI, true);
+  drawLeg(4.2, 0, false);
 
   // 4. Tactical Torso & Detailed Molle Kevlar Plate Carrier
   ctx.fillStyle = p.avatar.suitColor;
@@ -707,19 +727,36 @@ export function drawSoldier(ctx: CanvasRenderingContext2D, p: DrawSoldierParams)
   drawWeaponSilhouette(ctx, p.weapon, 1.05);
   ctx.restore();
 
-  // Dark fingerless tactical glove gripping trigger
+  // Dark fingerless tactical glove gripping trigger + Two-Handed Foregrip Support Hand!
   ctx.fillStyle = '#1c2026';
   ctx.beginPath();
-  ctx.arc(8, 2, 3.6, 0, Math.PI * 2);
+  ctx.arc(8, 2, 3.5, 0, Math.PI * 2);
   ctx.fill(); ctx.stroke();
+  if (!p.dualWield && p.weapon !== 'pistol' && p.weapon !== 'uzi') {
+    const foreX = p.weapon === 'sniper' || p.weapon === 'minigun' ? 23 : 19;
+    ctx.fillStyle = '#1c2026';
+    ctx.beginPath();
+    ctx.arc(foreX, 2.6, 3.1, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+  }
 
-  // Jagged Comic Muzzle Flash + Smoke Puff
+  // Jagged Comic Muzzle Flash + Dynamic Warm Radial Lighting Halo!
   if (p.muzzleFlash > 0) {
     const tipX = WEAPONS[p.weapon].length + 10;
     const fScale = 0.75 + p.muzzleFlash * 5;
     ctx.save();
     ctx.translate(tipX, -1.5);
-    ctx.fillStyle = '#f97316';
+    // Warm dynamic illumination glow around muzzle
+    const lCol = p.weapon === 'laser' ? 'rgba(56, 189, 248, 0.36)' : 'rgba(251, 191, 36, 0.32)';
+    const lGrad = ctx.createRadialGradient(0, 0, 2, 0, 0, 52 * fScale);
+    lGrad.addColorStop(0, lCol);
+    lGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = lGrad;
+    ctx.beginPath();
+    ctx.arc(0, 0, 52 * fScale, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = p.weapon === 'laser' ? '#38bdf8' : '#f97316';
     ctx.beginPath();
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2;
@@ -821,5 +858,43 @@ export function drawSoldier(ctx: CanvasRenderingContext2D, p: DrawSoldierParams)
     ctx.restore();
   }
 
+  ctx.restore();
+}
+
+// Physical spinning helmet / headgear debris that pops off on death or headshot!
+export function drawFlyingHelmet(
+  ctx: CanvasRenderingContext2D,
+  hat: HatId,
+  suitColor: string,
+  vestColor: string
+): void {
+  ctx.save();
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 1.8;
+  if (hat === 'beret') {
+    ctx.fillStyle = '#7f1d1d';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 12, 5.5, -0.2, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+  } else if (hat === 'crown') {
+    ctx.fillStyle = '#c59224';
+    ctx.beginPath();
+    ctx.moveTo(-9, 5); ctx.lineTo(-10, -5); ctx.lineTo(-4, 0); ctx.lineTo(0, -7);
+    ctx.lineTo(4, 0); ctx.lineTo(10, -5); ctx.lineTo(9, 5);
+    ctx.closePath();
+    ctx.fill(); ctx.stroke();
+  } else if (hat === 'bandana') {
+    ctx.fillStyle = '#991b1b';
+    ctx.fillRect(-10, -3, 20, 5);
+    ctx.strokeRect(-10, -3, 20, 5);
+  } else {
+    ctx.fillStyle = hat === 'nvg' || hat === 'cyber' || hat === 'skull' ? '#20262c' : suitColor;
+    ctx.beginPath();
+    ctx.arc(0, 3, 11.5, Math.PI, Math.PI * 2);
+    ctx.closePath();
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = vestColor;
+    ctx.fillRect(-11, 0, 22, 3);
+  }
   ctx.restore();
 }

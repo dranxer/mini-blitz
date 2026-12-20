@@ -3,6 +3,8 @@ import { WeaponId } from '@shared/types';
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
+  private jetGain: GainNode | null = null;
+  private jetActive = false;
   public muted = false;
 
   unlock(): void {
@@ -13,8 +15,38 @@ export class AudioEngine {
       this.master = this.ctx.createGain();
       this.master.gain.value = this.muted ? 0 : 0.32;
       this.master.connect(this.ctx.destination);
+
+      // Continuous filtered rocket-thruster loop for authentic Mini Militia jetpack roar!
+      const len = Math.floor(this.ctx.sampleRate * 1.2);
+      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 320;
+      bp.Q.value = 1.4;
+      this.jetGain = this.ctx.createGain();
+      this.jetGain.gain.value = 0.0001;
+      src.connect(bp);
+      bp.connect(this.jetGain);
+      this.jetGain.connect(this.master);
+      src.start();
     }
     if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+  }
+
+  setJetpackSound(active: boolean): void {
+    if (!this.ctx || !this.jetGain || active === this.jetActive) return;
+    this.jetActive = active;
+    this.jetGain.gain.setTargetAtTime(active && !this.muted ? 0.17 : 0.0001, this.ctx.currentTime, active ? 0.04 : 0.09);
+  }
+
+  playAirdropAlert(): void {
+    this.tone(480, 640, 0.16, 'triangle', 0.22);
+    this.tone(640, 480, 0.18, 'triangle', 0.18, 0.18);
   }
 
   setMuted(m: boolean): void {

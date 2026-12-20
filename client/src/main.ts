@@ -94,17 +94,26 @@ const engine = new GameEngine(canvas, {
     canvas.classList.remove('in-match');
     podiumOverlay.classList.remove('hidden');
     const winner = standings[0];
-    document.getElementById('podium-title')!.textContent = localWon ? '🏆 VICTORY!' : `🏆 ${winner?.name || 'SQUAD'} WINS!`;
-    const medals = ['🥇', '🥈', '🥉'];
+    document.getElementById('podium-title')!.textContent = localWon ? 'MISSION VICTORY' : `${winner?.name || 'SQUAD'} WINS`;
+    const stats = engine.getMatchStats();
+    const stripEl = document.getElementById('podium-stats-strip');
+    if (stripEl) {
+      stripEl.innerHTML = `
+        <div class="debrief-cell"><strong>${stats.kills}</strong><small>KILLS</small></div>
+        <div class="debrief-cell"><strong>${stats.headshots}</strong><small>HEADSHOTS</small></div>
+        <div class="debrief-cell"><strong>${stats.accuracy}%</strong><small>ACCURACY</small></div>
+        <div class="debrief-cell"><strong>${stats.bestStreak}x</strong><small>MAX STREAK</small></div>
+      `;
+    }
     document.getElementById('podium-standings')!.innerHTML = standings
       .slice(0, 6)
       .map(
         (s, i) => `
-        <div class="rank-row" style="${i === 0 ? 'border:1px solid rgba(251,191,36,0.55);background:rgba(251,191,36,0.16)' : ''}">
-          <span>${medals[i] || `#${i + 1}`}</span>
+        <div class="rank-row" style="${i === 0 ? 'border-color:rgba(212,155,40,0.65);background:rgba(212,155,40,0.16)' : ''}">
+          <span style="width:24px;font-family:'Share Tech Mono',monospace;color:#d49b28">#${i + 1}</span>
           <span class="lb-dot" style="background:${s.suitColor}"></span>
           <span style="flex:1;text-align:left">${s.name}</span>
-          <span>${s.kills} K / ${s.deaths} D</span>
+          <span style="font-family:'Share Tech Mono',monospace">${s.kills}K / ${s.deaths}D</span>
         </div>`
       )
       .join('');
@@ -116,7 +125,7 @@ const engine = new GameEngine(canvas, {
         if (res.ok && res.profile) {
           profile = res.profile;
           renderHeader();
-          rewardPill.textContent = `+${res.earnedCoins} COINS · +${res.earnedXp} XP SAVED`;
+          rewardPill.textContent = `+${res.earnedCoins} BONDS // +${res.earnedXp} XP SAVED`;
           rewardPill.classList.remove('hidden');
           return;
         }
@@ -125,10 +134,16 @@ const engine = new GameEngine(canvas, {
     const gCoins = Math.max(30, localKills * 20 + (localWon ? 100 : 25));
     profile.coins += gCoins;
     renderHeader();
-    rewardPill.textContent = `+${gCoins} COINS (SIGN IN TO SAVE)`;
+    rewardPill.textContent = `+${gCoins} BONDS (SIGN IN TO PERSIST)`;
     rewardPill.classList.remove('hidden');
   },
 });
+
+function getMilitaryRank(level: number): string {
+  const ranks = ['PVT', 'CPL', 'SGT', 'LT', 'CPT', 'MAJ', 'CMD', 'WLD'];
+  const code = ranks[Math.min(ranks.length - 1, Math.max(0, level - 1))];
+  return `${code} ${level}`;
+}
 
 function syncSponsorUI(sponsor: SponsorConfig): void {
   document.getElementById('ui-sponsor-name')!.textContent = sponsor.brandName;
@@ -140,12 +155,12 @@ function syncSponsorUI(sponsor: SponsorConfig): void {
 
 function renderHeader(): void {
   document.getElementById('ui-coins')!.textContent = String(profile.coins);
-  document.getElementById('ui-lvl')!.textContent = `L${profile.level}`;
+  document.getElementById('ui-lvl')!.textContent = getMilitaryRank(profile.level);
   document.getElementById('ui-username')!.textContent = profile.username;
-  document.getElementById('ui-auth-tag')!.textContent = profile.isGuest ? 'SIGN IN' : 'PROFILE';
+  document.getElementById('ui-auth-tag')!.textContent = profile.isGuest ? 'SIGN IN' : 'DOSSIER';
 
   document.getElementById('prof-name')!.textContent = profile.username;
-  document.getElementById('prof-level')!.textContent = String(profile.level);
+  document.getElementById('prof-level')!.textContent = getMilitaryRank(profile.level);
   document.getElementById('prof-coins')!.textContent = String(profile.coins);
   document.getElementById('prof-wins')!.textContent = String(profile.wins);
   document.getElementById('prof-kills')!.textContent = String(profile.kills);
@@ -185,7 +200,7 @@ function renderLocker(): void {
             <span class="ico">${item.icon}</span>
             <div>
               <div class="nm">${item.name}</div>
-              <div class="pr ${owned ? 'owned' : ''}">${eq ? 'EQUIPPED' : owned ? 'OWNED' : `🪙 ${item.price}`}</div>
+              <div class="pr ${owned ? 'owned' : ''}">${eq ? 'EQUIPPED' : owned ? 'OWNED' : `$${item.price}`}</div>
             </div>
           </button>`;
       })
@@ -334,7 +349,7 @@ tabLogin.addEventListener('click', () => {
   authMode = 'login'; tabLogin.classList.add('active'); tabReg.classList.remove('active'); authSubmit.textContent = 'SIGN IN';
 });
 tabReg.addEventListener('click', () => {
-  authMode = 'register'; tabReg.classList.add('active'); tabLogin.classList.remove('active'); authSubmit.textContent = 'CREATE ACCOUNT · +400 🪙';
+  authMode = 'register'; tabReg.classList.add('active'); tabLogin.classList.remove('active'); authSubmit.textContent = 'ENLIST (+400 BONDS)';
 });
 
 document.getElementById('auth-form')!.addEventListener('submit', async (e) => {
@@ -415,13 +430,20 @@ document.getElementById('btn-join-room')!.addEventListener('click', () => {
 document.getElementById('btn-copy-code')!.addEventListener('click', () => {
   const code = roomCodeLabel.textContent || '';
   navigator.clipboard?.writeText(code).catch(() => {});
-  showBanner(`COPIED ROOM CODE: ${code}`, '#4ade80');
+  showBanner(`COPIED ROOM CODE: ${code}`, '#7aa838');
+});
+document.getElementById('btn-copy-link')!.addEventListener('click', () => {
+  const code = roomCodeLabel.textContent || '';
+  const inviteUrl = `${window.location.origin}/?room=${encodeURIComponent(code)}`;
+  navigator.clipboard?.writeText(inviteUrl).catch(() => {});
+  showBanner(`INVITE LINK COPIED (${code})`, '#d49b28');
 });
 
 const soundBtn = document.getElementById('btn-sound-toggle')!;
 soundBtn.addEventListener('click', () => {
   engine.audio.setMuted(!engine.audio.muted);
-  soundBtn.textContent = engine.audio.muted ? '🔇' : '🔊';
+  document.getElementById('ico-sound-on')?.classList.toggle('hidden', engine.audio.muted);
+  document.getElementById('ico-sound-off')?.classList.toggle('hidden', !engine.audio.muted);
 });
 
 document.getElementById('btn-leave-match')!.addEventListener('click', () => {
@@ -469,6 +491,13 @@ async function init(): Promise<void> {
         engine.setShowcaseAvatar(profile.avatar);
       }
     } catch { /* ignore */ }
+  }
+
+  // 1-Click Invite Link auto-join (?room=XXXX)
+  const inviteRoom = new URLSearchParams(window.location.search).get('room')?.trim().toUpperCase();
+  if (inviteRoom && inviteRoom.length >= 3) {
+    roomCodeInput.value = inviteRoom;
+    setTimeout(() => engine.net.joinRoom(inviteRoom, profile.username, profile.avatar), 450);
   }
 }
 

@@ -2,6 +2,7 @@ import {
   BotDifficulty,
   DEFAULT_AVATAR,
   GameMode,
+  HatId,
   MAPS,
   MATCH_DURATION_SEC,
   MapDef,
@@ -20,7 +21,7 @@ import {
 } from '@shared/types';
 import { AudioEngine } from './AudioEngine';
 import { NetworkClient } from './NetworkClient';
-import { drawSoldier, drawWeaponSilhouette } from './SoldierRenderer';
+import { drawFlyingHelmet, drawSoldier, drawWeaponSilhouette } from './SoldierRenderer';
 import { getMapTextures } from './WorldTextures';
 
 interface SoldierEntity {
@@ -173,6 +174,39 @@ interface ScorchMark {
   maxLife: number;
 }
 
+interface Shockwave {
+  x: number;
+  y: number;
+  r: number;
+  maxR: number;
+  life: number;
+  maxLife: number;
+  color: string;
+}
+
+interface FlyingHelmet {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  rot: number;
+  vrot: number;
+  hat: HatId;
+  suitColor: string;
+  vestColor: string;
+  life: number;
+  maxLife: number;
+}
+
+interface SupplyAirdrop {
+  x: number;
+  y: number;
+  vy: number;
+  landed: boolean;
+  weapon: WeaponId;
+  life: number;
+}
+
 interface LiveBarrel {
   id: string;
   x: number;
@@ -220,6 +254,11 @@ export class GameEngine {
   private barrels: LiveBarrel[] = [];
   private crates: LiveCrate[] = [];
   private scorchMarks: ScorchMark[] = [];
+  private shockwaves: Shockwave[] = [];
+  private flyingHelmets: FlyingHelmet[] = [];
+  private airdrops: SupplyAirdrop[] = [];
+  private airdropTimer = 24;
+  private hitStopTimer = 0;
 
   public currentMapId: MapId = 'outpost';
   public gameMode: GameMode = 'ffa';
@@ -396,6 +435,18 @@ export class GameEngine {
     this.botDifficulty = diff;
   }
 
+  public getMatchStats(): { kills: number; deaths: number; headshots: number; accuracy: number; bestStreak: number } {
+    const me = this.soldiers.get(this.localPlayerId);
+    const acc = this.localShotsFired > 0 ? Math.round((this.localShotsHit / this.localShotsFired) * 100) : 0;
+    return {
+      kills: me?.kills ?? 0,
+      deaths: me?.deaths ?? 0,
+      headshots: me?.headshots ?? 0,
+      accuracy: acc,
+      bestStreak: me?.bestStreak ?? 0,
+    };
+  }
+
   private getEffectiveMag(s: SoldierEntity, slot: 0 | 1): number {
     const base = WEAPONS[s.weapons[slot]].magSize;
     return s.dualWield[slot] ? Math.round(base * 1.75) : base;
@@ -481,6 +532,11 @@ export class GameEngine {
     this.particles = [];
     this.floaters = [];
     this.scorchMarks = [];
+    this.shockwaves = [];
+    this.flyingHelmets = [];
+    this.airdrops = [];
+    this.airdropTimer = 22;
+    this.hitStopTimer = 0;
     this.firstBloodClaimed = false;
     this.hillIndex = 0;
     this.hillSwitchTimer = 35;
@@ -693,7 +749,7 @@ export class GameEngine {
         for (let i = 0; i < 3; i++) {
           const bp = BOT_SQUAD[i];
           const sp = spList[(i + 2) % spList.length];
-          this.spawnSoldier({ id: `mpbot_${i}`, name: `🤖 ${bp.name}`, avatar: bp.avatar, isBot: true, isLocal: false, isRemoteHuman: false, x: sp.x, y: sp.y, primary: PICKUP_WEAPONS[i] });
+          this.spawnSoldier({ id: `mpbot_${i}`, name: `[BOT] ${bp.name}`, avatar: bp.avatar, isBot: true, isLocal: false, isRemoteHuman: false, x: sp.x, y: sp.y, primary: PICKUP_WEAPONS[i] });
         }
       }
       this.callbacks.onRoomJoined(msg.code, msg.mapId);
@@ -892,6 +948,7 @@ export class GameEngine {
     this.spawnExplosionVisual(cx, cy, radius, '#f97316');
     this.scorchMarks.push({ x: cx, y: cy, r: radius * 0.42, life: 0, maxLife: 18 });
     if (this.scorchMarks.length > 24) this.scorchMarks.shift();
+    this.shockwaves.push({ x: cx, y: cy, r: 10, maxR: radius * 1.15, life: 0, maxLife: 0.28, color: '#fbbf24' });
     this.audio.playExplosion(radius > 100);
     const local = this.soldiers.get(this.localPlayerId);
     if (local && Math.hypot(local.x - cx, local.y - cy) < 520) {
@@ -975,7 +1032,7 @@ export class GameEngine {
     this.addFloater(
       victim.x,
       victim.y - 38,
-      isHeadshot ? `🎯 -${Math.round(damage)}` : `-${Math.round(damage)}`,
+      isHeadshot ? `HEADSHOT -${Math.round(damage)}` : `-${Math.round(damage)}`,
       absorbedByShield ? '#38bdf8' : isHeadshot || damage >= 70 ? '#fbbf24' : '#f87171'
     );
     if (attacker?.isLocal || victim.isLocal) {
@@ -999,6 +1056,23 @@ export class GameEngine {
       victim.streak = 0;
       victim.respawnTimer = RESPAWN_TIME_SEC;
       this.spawnExplosionVisual(victim.x, victim.y, 50, victim.avatar.suitColor);
+      // Pop soldier's helmet/headgear spinning into the air!
+      this.flyingHelmets.push({
+        x: victim.x,
+        y: victim.y - 22,
+        vx: kbX * 0.45 + (Math.random() - 0.5) * 140,
+        vy: -240 - Math.random() * 140,
+        rot: 0,
+        vrot: (Math.random() < 0.5 ? -1 : 1) * (8 + Math.random() * 9),
+        hat: victim.avatar.hat,
+        suitColor: victim.avatar.suitColor,
+        vestColor: victim.avatar.vestColor,
+        life: 0,
+        maxLife: 4.5,
+      });
+      if (attacker?.isLocal && (isHeadshot || damage >= 75)) {
+        this.hitStopTimer = 0.032; // tactile KO impact freeze-frame!
+      }
       if (attacker && attacker.id !== victim.id) {
         attacker.kills += 1;
         if (isHeadshot) attacker.headshots += 1;
@@ -1013,7 +1087,7 @@ export class GameEngine {
           attacker.emoteTimer = 2.2;
         }
       }
-      this.announceKO(attacker ?? undefined, victim, isHeadshot ? `${source} 🎯` : source);
+      this.announceKO(attacker ?? undefined, victim, isHeadshot ? `${source} HS` : source);
     }
   }
 
@@ -1027,7 +1101,7 @@ export class GameEngine {
       this.firstBloodClaimed = true;
       if (isLocalKill) {
         this.audio.playStreak(3);
-        this.callbacks.onBanner(`🩸 FIRST BLOOD — ${victim.name}!`, '#ef4444');
+        this.callbacks.onBanner(`FIRST BLOOD // ${victim.name}`, '#d43f3a');
         return;
       }
     }
@@ -1037,15 +1111,15 @@ export class GameEngine {
       if (st >= 2) this.audio.playStreak(st);
       else this.audio.playKO(true);
       const streak =
-        st >= 7 ? `👑 GODLIKE (${st}× STREAK)!` :
-        st >= 5 ? `💀 UNSTOPPABLE (${st}×)!` :
-        st === 4 ? '🔥 MEGA KILL (4×)!' :
-        st === 3 ? '🔥 TRIPLE KILL!' :
-        st === 2 ? '⚡ DOUBLE KILL!' :
-        source.includes('🎯') ? `🎯 HEADSHOT KO — ${victim.name}!` :
-        source.includes('RICOCHET') ? `🪚 RICOCHET KILL — ${victim.name}!` :
-        `💥 ELIMINATED ${victim.name}!`;
-      this.callbacks.onBanner(streak, st >= 3 ? '#f97316' : '#fbbf24');
+        st >= 7 ? `GODLIKE // ${st}x STREAK` :
+        st >= 5 ? `UNSTOPPABLE // ${st}x` :
+        st === 4 ? 'MEGA KILL (4x)' :
+        st === 3 ? 'TRIPLE KILL' :
+        st === 2 ? 'DOUBLE KILL' :
+        source.endsWith(' HS') ? `HEADSHOT KO // ${victim.name}` :
+        source.includes('RICOCHET') ? `RICOCHET KILL // ${victim.name}` :
+        `KIA // ${victim.name}`;
+      this.callbacks.onBanner(streak, st >= 3 ? '#f97316' : '#d49b28');
     } else if (isLocalVictim) {
       this.audio.playKO(false);
       if (this.elRespawn && this.elRespawnSub) {
@@ -1103,8 +1177,14 @@ export class GameEngine {
     }
 
     if (!this.matchEnded) {
-      this.stepSimulation(dt);
+      if (this.hitStopTimer > 0) {
+        this.hitStopTimer = Math.max(0, this.hitStopTimer - dt);
+      } else {
+        this.stepSimulation(dt);
+      }
     }
+    const meJet = this.mode !== 'lobby' ? this.soldiers.get(this.localPlayerId) : undefined;
+    this.audio.setJetpackSound(Boolean(meJet && meJet.alive && meJet.jetpacking && !this.matchEnded));
     this.render();
 
     this.hudSyncAccum += dt;
@@ -1147,6 +1227,97 @@ export class GameEngine {
       this.scorchMarks[i].life += dt;
       if (this.scorchMarks[i].life >= this.scorchMarks[i].maxLife) this.scorchMarks.splice(i, 1);
     }
+    for (let i = this.shockwaves.length - 1; i >= 0; i--) {
+      const sw = this.shockwaves[i];
+      sw.life += dt;
+      sw.r = sw.maxR * Math.min(1, sw.life / sw.maxLife);
+      if (sw.life >= sw.maxLife) this.shockwaves.splice(i, 1);
+    }
+    for (let i = this.flyingHelmets.length - 1; i >= 0; i--) {
+      const fh = this.flyingHelmets[i];
+      fh.life += dt;
+      if (fh.life >= fh.maxLife) { this.flyingHelmets.splice(i, 1); continue; }
+      fh.vy += GRAVITY * 0.9 * dt;
+      fh.x += fh.vx * dt;
+      fh.y += fh.vy * dt;
+      fh.rot += fh.vrot * dt;
+      for (const blk of activeBlocks) {
+        if (fh.x > blk.x && fh.x < blk.x + blk.w && fh.y + 8 > blk.y && fh.y - 8 < blk.y + blk.h) {
+          fh.vy *= -0.45;
+          fh.vx *= 0.72;
+          fh.vrot *= 0.65;
+          fh.y = blk.y - 8;
+        }
+      }
+    }
+
+    // Tactical Parachute Supply Airdrops (every 30s in active battle!)
+    if (this.mode !== 'lobby') {
+      this.airdropTimer -= dt;
+      if (this.airdropTimer <= 0 && this.airdrops.length < 2) {
+        this.airdropTimer = 30;
+        const dropX = 280 + Math.random() * (m.width - 560);
+        const powerWeps: WeaponId[] = ['minigun', 'sawgun', 'laser', 'rpg', 'sniper'];
+        this.airdrops.push({
+          x: dropX,
+          y: 95,
+          vy: 74,
+          landed: false,
+          weapon: powerWeps[Math.floor(Math.random() * powerWeps.length)],
+          life: 0,
+        });
+        this.audio.playAirdropAlert();
+        this.callbacks.onBanner('SUPPLY AIRDROP INBOUND!', '#d49b28');
+      }
+      for (let ai = this.airdrops.length - 1; ai >= 0; ai--) {
+        const ad = this.airdrops[ai];
+        ad.life += dt;
+        if (ad.life > 38) { this.airdrops.splice(ai, 1); continue; }
+        if (!ad.landed) {
+          ad.y += ad.vy * dt;
+          if (Math.random() < 0.4) {
+            this.particles.push({
+              x: ad.x + (Math.random() - 0.5) * 10,
+              y: ad.y - 12,
+              vx: (Math.random() - 0.5) * 18,
+              vy: -35 - Math.random() * 25,
+              size: 5 + Math.random() * 4,
+              color: '#dc2626',
+              life: 0,
+              maxLife: 0.65,
+              gravity: -35,
+            });
+          }
+          for (const blk of activeBlocks) {
+            if (ad.x + 18 > blk.x && ad.x - 18 < blk.x + blk.w && ad.y + 18 > blk.y && ad.y - 18 < blk.y + blk.h) {
+              ad.y = blk.y - 18;
+              ad.landed = true;
+              this.spawnSparks(ad.x, blk.y, '#d49b28', 10);
+              break;
+            }
+          }
+        }
+        // Claim airdrop crate!
+        for (const s of this.soldiers.values()) {
+          if (!s.alive || s.id === 'showcase') continue;
+          if (Math.hypot(s.x - ad.x, s.y - ad.y) < 38) {
+            s.hp = Math.min(s.maxHp, s.hp + 50);
+            s.shield = 50;
+            s.weapons[s.activeSlot] = ad.weapon;
+            s.dualWield[s.activeSlot] = false;
+            s.ammo[s.activeSlot] = WEAPONS[ad.weapon].magSize;
+            s.reloadTimer = 0;
+            this.spawnSparks(ad.x, ad.y, '#fbbf24', 16);
+            if (s.isLocal) {
+              this.audio.playPickup();
+              this.addFloater(s.x, s.y - 44, `AIRDROP: ${WEAPONS[ad.weapon].shortName} + SHIELD!`, '#fbbf24');
+            }
+            this.airdrops.splice(ai, 1);
+            break;
+          }
+        }
+      }
+    }
 
     // King of the Hill Capture Logic!
     if (this.mode !== 'lobby' && this.gameMode === 'koth' && m.hillZones && m.hillZones.length > 0) {
@@ -1154,7 +1325,7 @@ export class GameEngine {
       if (this.hillSwitchTimer <= 0) {
         this.hillSwitchTimer = 35;
         this.hillIndex = (this.hillIndex + 1) % m.hillZones.length;
-        this.callbacks.onBanner('👑 HILL MOVED — CAPTURE NEW ZONE!', '#fbbf24');
+        this.callbacks.onBanner('HILL RELOCATED // CAPTURE NEW ZONE', '#d49b28');
       }
       const hz = m.hillZones[this.hillIndex % m.hillZones.length];
       const inHill: SoldierEntity[] = [];
@@ -1798,13 +1969,17 @@ export class GameEngine {
     ctx.fillStyle = sunGlow;
     ctx.fillRect(sunX - 180, sunY - 180, 360, 360);
 
-    // Drifting Overcast Cloud / Smoke Bands
-    ctx.fillStyle = m.id === 'catacombs' ? 'rgba(20, 12, 10, 0.38)' : 'rgba(220, 224, 215, 0.08)';
-    for (let i = 0; i < 6; i++) {
-      const cx = ((i * 340 - this.camX * 0.07 + this.elapsed * (6 + i * 2)) % (W + 460)) - 220;
-      const cy = 60 + (i % 3) * 75;
+    // Organic Multi-Lobe Layered Atmospheric Cloud Banks (no geometric flat ovals!)
+    const cloudCol = m.id === 'catacombs' ? 'rgba(18, 11, 9, 0.34)' : 'rgba(218, 222, 212, 0.065)';
+    ctx.fillStyle = cloudCol;
+    for (let i = 0; i < 5; i++) {
+      const cx = ((i * 380 - this.camX * 0.06 + this.elapsed * (5 + i * 1.5)) % (W + 520)) - 240;
+      const cy = 62 + (i % 3) * 68;
       ctx.beginPath();
-      ctx.ellipse(cx, cy, 130 + (i % 2) * 55, 22 + (i % 3) * 8, 0, 0, Math.PI * 2);
+      ctx.arc(cx - 58, cy + 6, 36 + (i % 2) * 10, 0, Math.PI * 2);
+      ctx.arc(cx - 12, cy - 8, 48 + (i % 3) * 9, 0, Math.PI * 2);
+      ctx.arc(cx + 42, cy - 2, 42 + (i % 2) * 8, 0, Math.PI * 2);
+      ctx.arc(cx + 88, cy + 9, 30 + (i % 3) * 7, 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -2115,7 +2290,7 @@ export class GameEngine {
       ctx.globalAlpha = 1;
       ctx.font = '800 10.5px JetBrains Mono, monospace';
       ctx.textAlign = 'center';
-      const lbl = this.hillContested ? '⚠ HILL CONTESTED!' : this.hillHolderName ? `👑 HELD BY ${this.hillHolderName}` : `👑 CAPTURE HILL (${Math.ceil(this.hillSwitchTimer)}s)`;
+      const lbl = this.hillContested ? 'HILL CONTESTED' : this.hillHolderName ? `HELD BY ${this.hillHolderName}` : `CAPTURE HILL (${Math.ceil(this.hillSwitchTimer)}s)`;
       const lw = ctx.measureText(lbl).width + 16;
       const ly = hz.y + hz.r + 14;
       ctx.fillStyle = 'rgba(10, 14, 20, 0.88)';
@@ -2258,6 +2433,59 @@ export class GameEngine {
       ctx.font = '900 9.5px JetBrains Mono, monospace';
       ctx.textAlign = 'center';
       ctx.fillText('TNT', bar.x, bar.y + 2.5);
+    }
+
+    // 5.5 Parachute Tactical Supply Airdrops (Canopy + Shroud Cords + Military Drop Chest!)
+    for (const ad of this.airdrops) {
+      ctx.save();
+      ctx.translate(ad.x, ad.y);
+      if (!ad.landed) {
+        const sway = Math.sin(this.elapsed * 3.5 + ad.x) * 0.08;
+        ctx.rotate(sway);
+        // Parachute shroud cords
+        ctx.strokeStyle = '#94a3b8';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(-14, -14); ctx.lineTo(-28, -50);
+        ctx.moveTo(14, -14); ctx.lineTo(28, -50);
+        ctx.moveTo(0, -14); ctx.lineTo(0, -56);
+        ctx.stroke();
+        // Olive/khaki parachute canopy dome
+        ctx.fillStyle = '#5c6b43';
+        ctx.strokeStyle = '#121519';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.arc(0, -48, 30, Math.PI, Math.PI * 2);
+        ctx.closePath();
+        ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#d49b28';
+        ctx.beginPath();
+        ctx.arc(0, -48, 30, Math.PI * 1.35, Math.PI * 1.65);
+        ctx.lineTo(0, -48);
+        ctx.closePath();
+        ctx.fill();
+      }
+      // Heavy Steel-Bound Gold Supply Drop Chest
+      ctx.fillStyle = '#3c4a2b';
+      ctx.strokeStyle = '#121519';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.roundRect(-18, -16, 36, 32, 3);
+      ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#d49b28';
+      ctx.fillRect(-18, -5, 36, 10);
+      ctx.fillStyle = '#121519';
+      ctx.font = '800 8.5px Share Tech Mono, monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('DROP', 0, 3);
+      // Flashing beacon LED
+      if (Math.floor(this.elapsed * 6) % 2 === 0) {
+        ctx.fillStyle = '#ef4444';
+        ctx.beginPath();
+        ctx.arc(0, -19, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
     }
 
     // 6. Tactical Military Weapon Racks, Field Medkits & Pineapple Frag Pickups!
@@ -2527,6 +2755,28 @@ export class GameEngine {
       ctx.restore();
     }
 
+    // 9.1 Expanding Shockwave Blast Rings & Spinning Physics Helmets!
+    for (const sw of this.shockwaves) {
+      const a = Math.max(0, 1 - sw.life / sw.maxLife);
+      ctx.save();
+      ctx.globalAlpha = a * 0.65;
+      ctx.strokeStyle = sw.color;
+      ctx.lineWidth = 2 + a * 5;
+      ctx.beginPath();
+      ctx.arc(sw.x, sw.y, sw.r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+    for (const fh of this.flyingHelmets) {
+      const a = Math.min(1, (fh.maxLife - fh.life) * 1.2);
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, a);
+      ctx.translate(fh.x, fh.y);
+      ctx.rotate(fh.rot);
+      drawFlyingHelmet(ctx, fh.hat, fh.suitColor, fh.vestColor);
+      ctx.restore();
+    }
+
     ctx.restore(); // exit world camera
 
     // 9.2 Map-Specific Atmospheric Weather (Blizzard Snow / Desert Sand / Cavern Embers!)
@@ -2574,6 +2824,59 @@ export class GameEngine {
       dmgVig.addColorStop(1, `rgba(220, 38, 38, ${(df * 0.42).toFixed(3)})`);
       ctx.fillStyle = dmgVig;
       ctx.fillRect(0, 0, W, H);
+    }
+
+    // 9.7 Off-Screen Directional Threat, Hill & Airdrop Chevron Pointers!
+    if (this.mode !== 'lobby') {
+      const drawEdgeArrow = (wx: number, wy: number, color: string, label?: string) => {
+        const sxPos = (wx - this.camX) * this.camZoom + W / 2;
+        const syPos = (wy - this.camY) * this.camZoom + H / 2;
+        if (sxPos > 36 && sxPos < W - 36 && syPos > 36 && syPos < H - 36) return;
+        const ang = Math.atan2(syPos - H / 2, sxPos - W / 2);
+        const pad = 44;
+        const px = Math.max(pad, Math.min(W - pad, W / 2 + Math.cos(ang) * (W / 2 - pad)));
+        const py = Math.max(70, Math.min(H - 96, H / 2 + Math.sin(ang) * (H / 2 - pad)));
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(ang);
+        ctx.fillStyle = color;
+        ctx.strokeStyle = '#0e110f';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(10, 0); ctx.lineTo(-6, -6.5); ctx.lineTo(-3, 0); ctx.lineTo(-6, 6.5);
+        ctx.closePath();
+        ctx.fill(); ctx.stroke();
+        ctx.restore();
+        if (label) {
+          ctx.save();
+          ctx.font = '800 9px Share Tech Mono, monospace';
+          ctx.fillStyle = color;
+          ctx.textAlign = 'center';
+          ctx.fillText(label, px, py + 17);
+          ctx.restore();
+        }
+      };
+
+      // Point to incoming Supply Airdrops
+      for (const ad of this.airdrops) drawEdgeArrow(ad.x, ad.y, '#fbbf24', 'DROP');
+      // Point to active KOTH Hill
+      if (this.gameMode === 'koth' && m.hillZones && m.hillZones.length > 0) {
+        const hz = m.hillZones[this.hillIndex % m.hillZones.length];
+        drawEdgeArrow(hz.x, hz.y, '#f59e0b', 'HILL');
+      }
+      // Point to nearest off-screen hostile
+      const me = this.soldiers.get(this.localPlayerId);
+      if (me && me.alive) {
+        let closest: SoldierEntity | null = null;
+        let minD = Infinity;
+        for (const s of this.soldiers.values()) {
+          if (!s.alive || s.isLocal || s.id === 'showcase') continue;
+          if (this.gameMode === 'tdm' && me.team !== 'none' && me.team === s.team) continue;
+          const d = Math.hypot(s.x - me.x, s.y - me.y);
+          if (d < minD) { minD = d; closest = s; }
+        }
+        if (closest) drawEdgeArrow(closest.x, closest.y, '#ef4444');
+      }
     }
 
     // 9.8 Classic Tactical Minimap Radar (bottom-left on desktop widths)
@@ -2820,7 +3123,30 @@ export class GameEngine {
       drawPillar(1135, 388, 640, 14);
       drawPillar(1251, 388, 640, 14);
 
-      // Hanging Bunker Floodlights
+      // Hanging Bunker Floodlights + Swaying Bunker Power Cables & Stenciled Wall Markings!
+      const drawCable = (x1: number, y1: number, x2: number, y2: number, sag: number) => {
+        const sway = Math.sin(this.elapsed * 1.6 + x1 * 0.01) * 6;
+        ctx.strokeStyle = 'rgba(15, 19, 22, 0.72)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.quadraticCurveTo((x1 + x2) / 2 + sway, Math.max(y1, y2) + sag, x2, y2);
+        ctx.stroke();
+      };
+      drawCable(60, 536, 460, 650, 55);
+      drawCable(1940, 650, 2340, 536, 55);
+      drawCable(840, 586, 1030, 640, 42);
+      drawCable(1370, 640, 1560, 586, 42);
+
+      // Faded stenciled military bunker markings
+      ctx.save();
+      ctx.font = '800 18px Share Tech Mono, monospace';
+      ctx.fillStyle = 'rgba(214, 206, 178, 0.14)';
+      ctx.textAlign = 'left';
+      ctx.fillText('SECTOR 01 // BUNKER A', 92, 960);
+      ctx.fillText('RESTRICTED AREA', 1940, 960);
+      ctx.restore();
+
       drawBunkerLamp(240, 536, 260);
       drawBunkerLamp(2160, 536, 260);
       drawBunkerLamp(260, 882, 280);
@@ -2967,15 +3293,15 @@ export class GameEngine {
     if (mapBadge) {
       const m = MAPS[this.currentMapId];
       if (this.gameMode === 'tdm') {
-        mapBadge.textContent = `🔵 ALPHA ${this.teamAlphaScore} — ${this.teamBravoScore} BRAVO 🔴 · ${m.gimmickTag}`;
+        mapBadge.textContent = `ALPHA ${this.teamAlphaScore}  //  ${this.teamBravoScore} BRAVO  ·  ${m.gimmickTag}`;
       } else if (this.gameMode === 'koth') {
-        mapBadge.textContent = `👑 KING OF THE HILL · ${m.icon} ${m.name}`;
+        mapBadge.textContent = `KING OF THE HILL  //  ${m.name}`;
       } else {
-        mapBadge.textContent = `${m.icon} ${m.name} · ${m.gimmickTag}`;
+        mapBadge.textContent = `${m.name}  //  ${m.gimmickTag}`;
       }
     }
     if (this.elPerf) {
-      this.elPerf.textContent = `${this.currentFps} FPS · ${this.net.connected ? `${this.net.pingMs} ms` : 'SOLO'}`;
+      this.elPerf.textContent = `${this.currentFps} FPS | ${this.net.connected ? `${this.net.pingMs} ms` : 'LOCAL'}`;
     }
     if (this.elTimer) {
       const s = Math.ceil(this.timeRemaining);
@@ -2989,7 +3315,7 @@ export class GameEngine {
       const myIdx = sorted.findIndex((s) => s.isLocal);
       const renderRow = (s: SoldierEntity, i: number, extraStyle = '') => `
           <div class="lb-row ${s.isLocal ? 'is-me' : ''}"${extraStyle ? ` style="${extraStyle}"` : ''}>
-            <span class="lb-rank">${s.id === this.leaderId ? '👑' : `#${i + 1}`}</span>
+            <span class="lb-rank">${s.id === this.leaderId ? 'LDR' : `#${i + 1}`}</span>
             <span class="lb-dot" style="background:${s.team === 'alpha' ? '#60a5fa' : s.team === 'bravo' ? '#ef4444' : s.avatar.suitColor}"></span>
             <span class="lb-name">${s.name}</span>
             <span class="lb-ko">${scoreVal(s)}</span>
@@ -3008,19 +3334,38 @@ export class GameEngine {
     const hpPct = Math.max(0, Math.min(100, (me.hp / me.maxHp) * 100));
     if (this.elHpFill) {
       this.elHpFill.style.width = `${hpPct}%`;
-      this.elHpFill.style.background = hpPct > 50 ? '#22c55e' : hpPct > 25 ? '#fbbf24' : '#ef4444';
+      this.elHpFill.style.background = hpPct > 50 ? 'linear-gradient(90deg,#5c8a24,#84cc16)' : hpPct > 25 ? '#d49b28' : '#d43f3a';
     }
-    if (this.elHpVal) this.elHpVal.textContent = me.shield > 0 ? `${Math.ceil(me.hp)} +${Math.ceil(me.shield)}🛡` : `${Math.ceil(me.hp)}`;
+    if (this.elHpVal) this.elHpVal.textContent = me.shield > 0 ? `${Math.ceil(me.hp)} +${Math.ceil(me.shield)}` : `${Math.ceil(me.hp)}`;
+    const shTrack = document.getElementById('hud-shield-track');
+    const shFill = document.getElementById('hud-shield-fill');
+    if (shTrack && shFill) {
+      shTrack.classList.toggle('hidden', me.shield <= 0);
+      shFill.style.width = `${Math.min(100, (me.shield / 50) * 100)}%`;
+    }
     if (this.elJetFill) this.elJetFill.style.width = `${Math.round(me.jetFuel)}%`;
 
     const wCur = WEAPONS[me.weapons[me.activeSlot]];
     const wAlt = WEAPONS[me.weapons[me.activeSlot === 0 ? 1 : 0]];
     const isDual = me.dualWield[me.activeSlot];
+    const maxMag = this.getEffectiveMag(me, me.activeSlot);
+    const curAmmo = me.ammo[me.activeSlot];
     if (this.elWeaponName) this.elWeaponName.textContent = isDual ? `DUAL ${wCur.name}` : wCur.name;
     if (this.elAmmoVal) {
-      this.elAmmoVal.textContent = me.reloadTimer > 0 ? 'RELOADING...' : `${me.ammo[me.activeSlot]} / ${this.getEffectiveMag(me, me.activeSlot)}`;
+      this.elAmmoVal.textContent = me.reloadTimer > 0 ? 'RELOADING...' : `${curAmmo} / ${maxMag}`;
+    }
+    const pipsEl = document.getElementById('hud-ammo-pips');
+    if (pipsEl) {
+      const pipTotal = Math.min(20, maxMag);
+      const lit = Math.ceil((curAmmo / Math.max(1, maxMag)) * pipTotal);
+      let html = '';
+      for (let p = 0; p < pipTotal; p++) {
+        html += `<span class="ammo-pip${p >= lit ? ' spent' : ''}"></span>`;
+      }
+      pipsEl.innerHTML = html;
     }
     if (this.elAltWeapon) this.elAltWeapon.textContent = `[Q] ${wAlt.shortName}`;
-    if (this.elGrenadeCount) this.elGrenadeCount.textContent = `💣 ×${me.grenades}`;
+    const fragNum = document.getElementById('hud-frag-num');
+    if (fragNum) fragNum.textContent = `x${me.grenades}`;
   }
 }
